@@ -14,7 +14,7 @@ import {
 import { fromMinor, toMinor } from "./money.js";
 import {
   ASHOPBYTHETA_CREATOR_POLICY_CLIENT, BOOMKAN_CREATOR_POLICY_CLIENT, BUBPA_SHOP189_CREATOR_POLICY_CLIENT, CREATOR_WEB_POLICY_CLIENTS,
-  KOOLKOOL888_CREATOR_POLICY_CLIENT, MYUSHOP4_CREATOR_POLICY_CLIENT, NNSHOP5719_CREATOR_POLICY_CLIENT,
+  KOOLKOOL888_CREATOR_POLICY_CLIENT, LUCKYANDRICH59_CREATOR_POLICY_CLIENT, MYUSHOP4_CREATOR_POLICY_CLIENT, NNSHOP5719_CREATOR_POLICY_CLIENT,
   buildCreatorCapProposalMessage, buildCreatorCapResultMessage, buildCreatorCapWebsiteOnlyMessage,
   buildCreatorPolicyStatusMessage, creatorCapChangeNonce, CREATOR_AUTOMATION_WEB_URL as AUTOMATION_WEB,
   parseCreatorPolicyPostback, parseCreatorPolicyText, SRIHIW_CREATOR_POLICY_CLIENT
@@ -347,11 +347,13 @@ export class BudgetGuardService {
     creatorWebBubpaShop189LineSharedOwnerSha256 = null,
     creatorWebKoolkool888LineSharedOwnerSha256 = null,
     creatorWebBoomkanLineSharedOwnerSha256 = null,
+    creatorWebLuckyandrich59LineSharedOwnerSha256 = null,
     creatorWebAshopbythetaLineUseSrihiwOwner = false,
     creatorWebMyushop4LineUseSrihiwOwner = false,
     creatorWebBubpaShop189LineUseSrihiwOwner = false,
     creatorWebKoolkool888LineUseSrihiwOwner = false,
     creatorWebBoomkanLineUseSrihiwOwner = false,
+    creatorWebLuckyandrich59LineUseSrihiwOwner = false,
     creatorLineCapWriteDisabled = false,
     creatorLineWebsiteOnly = false,
     logger = console,
@@ -374,6 +376,7 @@ export class BudgetGuardService {
       [BUBPA_SHOP189_CREATOR_POLICY_CLIENT]: creatorWebBubpaShop189LineSharedOwnerSha256,
       [KOOLKOOL888_CREATOR_POLICY_CLIENT]: creatorWebKoolkool888LineSharedOwnerSha256,
       [BOOMKAN_CREATOR_POLICY_CLIENT]: creatorWebBoomkanLineSharedOwnerSha256,
+      [LUCKYANDRICH59_CREATOR_POLICY_CLIENT]: creatorWebLuckyandrich59LineSharedOwnerSha256,
     });
     this.creatorWebLineUseSrihiwOwner = Object.freeze({
       [ASHOPBYTHETA_CREATOR_POLICY_CLIENT]: creatorWebAshopbythetaLineUseSrihiwOwner === true,
@@ -381,6 +384,7 @@ export class BudgetGuardService {
       [BUBPA_SHOP189_CREATOR_POLICY_CLIENT]: creatorWebBubpaShop189LineUseSrihiwOwner === true,
       [KOOLKOOL888_CREATOR_POLICY_CLIENT]: creatorWebKoolkool888LineUseSrihiwOwner === true,
       [BOOMKAN_CREATOR_POLICY_CLIENT]: creatorWebBoomkanLineUseSrihiwOwner === true,
+      [LUCKYANDRICH59_CREATOR_POLICY_CLIENT]: creatorWebLuckyandrich59LineUseSrihiwOwner === true,
     });
     this.creatorLineWebsiteOnly = creatorLineWebsiteOnly === true;
     this.creatorLineCapWriteDisabled = this.creatorLineWebsiteOnly || creatorLineCapWriteDisabled === true;

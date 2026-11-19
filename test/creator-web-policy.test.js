@@ -18,6 +18,7 @@ const MYU_ROOT = "/internal/automation/myushop4/policy";
 const BUBPA_ROOT = "/internal/automation/bubpa_shop189/policy";
 const KOOL_ROOT = "/internal/automation/koolkool888/policy";
 const BOOM_ROOT = "/internal/automation/boomkan/policy";
+const LUCKY_ROOT = "/internal/automation/luckyandrich59/policy";
 const CLIENT = "punpan_020";
 const OWNER = "U-fixture-ppan-owner";
 const LATER = (ms, at = NOW) => new Date(at.getTime() + ms);
@@ -38,11 +39,11 @@ function policyStore(t) {
 
 async function localHttp(t, { leaseEnabled = true, srihiwLeaseEnabled = false,
   nnshop5719LeaseEnabled = false, ashopbythetaLeaseEnabled = false, myushop4LeaseEnabled = false, bubpaShop189LeaseEnabled = false,
-  koolkool888LeaseEnabled = false, boomkanLeaseEnabled = false, capWriteEnabled = false, key = KEY, store = policyStore(t), service = {} } = {}) {
+  koolkool888LeaseEnabled = false, boomkanLeaseEnabled = false, luckyandrich59LeaseEnabled = false, capWriteEnabled = false, key = KEY, store = policyStore(t), service = {} } = {}) {
   let clock = NOW;
   const server = createHttpServer({ service, store, clock: () => clock,
     creatorWebPolicyOptions: { key, leaseEnabled, srihiwLeaseEnabled, nnshop5719LeaseEnabled, ashopbythetaLeaseEnabled,
-      myushop4LeaseEnabled, bubpaShop189LeaseEnabled, koolkool888LeaseEnabled, boomkanLeaseEnabled, capWriteEnabled } });
+      myushop4LeaseEnabled, bubpaShop189LeaseEnabled, koolkool888LeaseEnabled, boomkanLeaseEnabled, luckyandrich59LeaseEnabled, capWriteEnabled } });
   await new Promise((resolve, reject) => server.listen(0, "127.0.0.1", resolve).once("error", reject));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const url = `http://127.0.0.1:${server.address().port}`;
@@ -62,7 +63,8 @@ function post(body, headers = {}) {
 test("policy bridge is opt-in and never reuses credentials or enables leases on a truthy flag", () => {
   const env = { CREATOR_WEB_POLICY_BRIDGE_KEY: KEY, CREATOR_WEB_POLICY_LEASE_ENABLED: "true" };
   const newScopesDisabled = { nnshop5719LeaseEnabled: false, ashopbythetaLeaseEnabled: false, myushop4LeaseEnabled: false,
-    bubpaShop189LeaseEnabled: false, koolkool888LeaseEnabled: false, boomkanLeaseEnabled: false, bubpaShop189RecoveryEnabled: false };
+    bubpaShop189LeaseEnabled: false, koolkool888LeaseEnabled: false, boomkanLeaseEnabled: false,
+    luckyandrich59LeaseEnabled: false, bubpaShop189RecoveryEnabled: false };
   assert.deepEqual(resolveCreatorWebPolicyOptions(env, ACTIVE), { key: KEY, leaseEnabled: true, srihiwLeaseEnabled: false, ...newScopesDisabled, capWriteEnabled: false });
   assert.deepEqual(resolveCreatorWebPolicyOptions({ ...env, CREATOR_WEB_POLICY_CAP_WRITE_ENABLED: "true" }, ACTIVE),
     { key: KEY, leaseEnabled: true, srihiwLeaseEnabled: false, ...newScopesDisabled, capWriteEnabled: true });
@@ -73,7 +75,7 @@ test("policy bridge is opt-in and never reuses credentials or enables leases on 
     CREATOR_WEB_NNSHOP5719_BUDGET_LEASE_ENABLED: "true", CREATOR_WEB_ASHOPBYTHETA_BUDGET_LEASE_ENABLED: "True" }, ACTIVE),
     { key: KEY, leaseEnabled: false, srihiwLeaseEnabled: false, ...newScopesDisabled, nnshop5719LeaseEnabled: true, capWriteEnabled: false });
   for (const [key, flag] of [["MYUSHOP4", "myushop4LeaseEnabled"], ["BUBPA_SHOP189", "bubpaShop189LeaseEnabled"], ["KOOLKOOL888", "koolkool888LeaseEnabled"],
-    ["BOOMKAN", "boomkanLeaseEnabled"]]) {
+    ["BOOMKAN", "boomkanLeaseEnabled"], ["LUCKYANDRICH59", "luckyandrich59LeaseEnabled"]]) {
     assert.deepEqual(resolveCreatorWebPolicyOptions({ CREATOR_WEB_POLICY_BRIDGE_KEY: KEY, [`CREATOR_WEB_${key}_BUDGET_LEASE_ENABLED`]: "true" }, ACTIVE),
       { key: KEY, leaseEnabled: false, srihiwLeaseEnabled: false, ...newScopesDisabled, [flag]: true, capWriteEnabled: false });
   }
@@ -331,6 +333,60 @@ test("boomkan has an independent unset cap, explicit lease opt-in and exact priv
   }, ACTIVE).boomkanLeaseEnabled, false);
 });
 
+test("luckyandrich59 has isolated manual, cap and ceil-Auto proofs, explicit private LINE readiness and no recovery exception", async t => {
+  const recipient = `U${"9".repeat(32)}`;
+  let consent = false;
+  const service = { creatorWebAutoLineRecipient: id => consent && id === "luckyandrich59" ? recipient : null };
+  const disabled = await localHttp(t, { service, capWriteEnabled: true, boomkanLeaseEnabled: true });
+  pair(disabled.store, recipient);
+  assert.deepEqual(await disabled.get(LUCKY_ROOT), { status: 200, body: { schemaVersion: 1, clientId: "luckyandrich59", configured: false,
+    readAt: NOW.toISOString(), locked: false, capWriteEnabled: true, autoLineReady: false } });
+  const operationId = randomUUID(), autoBudget = { previousBudgetMinor: 40_001, targetBudgetMinor: 48_100, rounding: "ceil-baht" };
+  assert.equal((await disabled.get(`${LUCKY_ROOT}/lease`, post({ operationId, revision: 1 }))).body.error.code, "LEASE_DISABLED");
+  const h = await localHttp(t, { service, store: disabled.store, capWriteEnabled: true, luckyandrich59LeaseEnabled: true });
+  assert.equal((await h.get(`${LUCKY_ROOT}/lease`, post({ operationId, revision: 1 }))).body.error.code, "CREATOR_WEB_POLICY_CHANGED");
+  assert.equal(h.store.getCreatorWebPolicyState({ clientId: "luckyandrich59" }), null);
+  assert.equal((await h.get(`${LUCKY_ROOT}/cap`, post({ revision: 0, capMinor: 48_099, actorUserId: 42 }))).status, 200);
+  assert.equal(h.store.getCreatorWebPolicyState({ clientId: "luckyandrich59" }).policy.executionEnabled, false);
+  const manual = randomUUID();
+  assert.equal((await h.get(`${LUCKY_ROOT}/lease`, post({ operationId: manual, revision: 1 }))).status, 200);
+  assert.equal((await h.get(`${LUCKY_ROOT}/finish`, post({ operationId: manual, outcome: "APPLIED_VERIFIED" }))).status, 200);
+  assert.equal((await h.get(`${LUCKY_ROOT}/line-result/${manual}`)).body.status, "UNKNOWN");
+  assert.deepEqual(h.store.claimCreatorWebLineNotices({ now: NOW }), []);
+  assert.equal((await h.get(`${LUCKY_ROOT}/lease`, post({ operationId, revision: 1, autoBudget }))).body.error.code, "CREATOR_WEB_AUTO_LINE_NOT_READY");
+  const incident = { incidentId: randomUUID(), advertiserName: "มาดูกันต์", tiktokUsername: "luckyandrich59", failedChecks: 10 };
+  assert.equal((await h.get(`${LUCKY_ROOT}/check-failure-alert`, post(incident))).body.error.code, "CREATOR_WEB_AUTO_LINE_NOT_READY");
+  consent = true;
+  assert.equal((await h.get(`${LUCKY_ROOT}/lease`, post({ operationId, revision: 1, autoBudget }))).body.error.code, "CREATOR_WEB_POLICY_CHANGED");
+  const cap = await h.get(`${LUCKY_ROOT}/cap`, post({ revision: 1, capMinor: 48_100, actorUserId: 42 }));
+  assert.equal(cap.status, 200);
+  assert.equal(cap.body.autoLineReady, true);
+  assert.equal((await h.get(ROOT)).body.campaignCapMinor, 1_000_000);
+  assert.equal((await h.get(BOOM_ROOT)).body.configured, false);
+  const lease = post({ operationId, revision: 2, autoBudget });
+  assert.equal((await h.get(`${LUCKY_ROOT}/lease`, lease)).status, 200);
+  assert.equal((await h.get(LUCKY_ROOT)).body.locked, true);
+  assert.equal((await h.get(ROOT)).body.locked, false);
+  assert.equal(h.store.claimCreatorWebAutoLineDelivery({ clientId: "luckyandrich59", recipientUserId: recipient, now: NOW }), null);
+  assert.equal((await h.get(`${ROOT}/finish`, post({ operationId, outcome: "APPLIED_VERIFIED" }))).status, 409);
+  assert.equal((await h.get(`${LUCKY_ROOT}/finish`, post({ operationId, outcome: "APPLIED_VERIFIED" }))).status, 200);
+  assert.equal((await h.get(`${LUCKY_ROOT}/line-result/${operationId}`)).body.status, "PENDING");
+  assert.equal((await h.get(`${BOOM_ROOT}/line-result/${operationId}`)).body.status, "UNKNOWN");
+  const claim = h.store.claimCreatorWebAutoLineDelivery({ clientId: "luckyandrich59", recipientUserId: recipient, now: NOW });
+  assert.match(claim.messageText, /^✅ @luckyandrich59 — /);
+  assert.equal(h.store.finishCreatorWebAutoLineDelivery({ operationId, claimToken: claim.claimToken, result: "ACCEPTED", now: NOW }), "ACCEPTED");
+  assert.equal((await h.get(`${LUCKY_ROOT}/line-result/${operationId}`)).body.status, "ACCEPTED");
+  assert.equal((await h.get(`${LUCKY_ROOT}/check-failure-alert`, post({ ...incident, tiktokUsername: "boomkan" }))).status, 400);
+  assert.equal((await h.get(`${LUCKY_ROOT}/check-failure-alert`, post(incident))).body.status, "PENDING");
+  assert.equal((await h.get(`${LUCKY_ROOT}/recover-unknown`, post({}))).status, 404);
+  assert.equal((await h.get("/internal/automation/LUCKYANDRICH59/policy")).status, 404);
+  assert.equal((await h.get(LUCKY_ROOT, { headers: { origin: "https://report.whalebuddy69.com" } })).status, 403);
+  assert.equal((await h.get(LUCKY_ROOT, { headers: { "x-creator-web-key": "B".repeat(43) } })).status, 401);
+  for (const flag of [true, "True", "1", "false"]) assert.equal(resolveCreatorWebPolicyOptions({
+    CREATOR_WEB_POLICY_BRIDGE_KEY: KEY, CREATOR_WEB_LUCKYANDRICH59_BUDGET_LEASE_ENABLED: flag,
+  }, ACTIVE).luckyandrich59LeaseEnabled, false);
+});
+
 test("check-failure alerts accept ten exact scoped checks and idempotently enqueue without touching policy", async t => {
   const recipient = `U${"6".repeat(32)}`;
   const h = await localHttp(t, { leaseEnabled: false, service: {
@@ -400,10 +456,11 @@ test("ceil-baht Auto rounds the exact 20% result up once, enforces the cap, and 
   const recipient = `U${"5".repeat(32)}`;
   const h = await localHttp(t, { service: { creatorWebAutoLineRecipient: () => recipient }, capWriteEnabled: true,
     srihiwLeaseEnabled: true, nnshop5719LeaseEnabled: true, ashopbythetaLeaseEnabled: true,
-    myushop4LeaseEnabled: true, bubpaShop189LeaseEnabled: true, koolkool888LeaseEnabled: true, boomkanLeaseEnabled: true });
+    myushop4LeaseEnabled: true, bubpaShop189LeaseEnabled: true, koolkool888LeaseEnabled: true, boomkanLeaseEnabled: true,
+    luckyandrich59LeaseEnabled: true });
   pair(h.store, recipient);
   const proof = { previousBudgetMinor: 40_001, targetBudgetMinor: 48_100, rounding: "ceil-baht" };
-  for (const root of [ROOT, SRIHIW_ROOT, NNSHOP_ROOT, ASHOP_ROOT, MYU_ROOT, BUBPA_ROOT, KOOL_ROOT, BOOM_ROOT]) {
+  for (const root of [ROOT, SRIHIW_ROOT, NNSHOP_ROOT, ASHOP_ROOT, MYU_ROOT, BUBPA_ROOT, KOOL_ROOT, BOOM_ROOT, LUCKY_ROOT]) {
     const revision = root === ROOT ? 1 : 0, op = randomUUID();
     assert.equal((await h.get(`${root}/cap`, post({ revision, capMinor: 48_099, actorUserId: 42 }))).status, 200);
     const lease = (autoBudget, currentRevision = revision + 2) => h.get(`${root}/lease`, post({ operationId: op, revision: currentRevision, autoBudget }));

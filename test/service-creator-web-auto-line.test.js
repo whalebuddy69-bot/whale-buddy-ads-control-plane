@@ -19,17 +19,19 @@ const MYU = 'myushop4';
 const BUBPA = 'bubpa_shop189';
 const KOOL = 'koolkool888';
 const BOOM = 'boomkan';
+const LUCKY = 'luckyandrich59';
 const OWNER = `U${'a'.repeat(32)}`;
 const REPLACEMENT = `U${'b'.repeat(32)}`;
 const HASH = createHash('sha256').update(OWNER).digest('hex');
 const at = (ms) => new Date(NOW.getTime() + ms);
 
 test('Automation labels use verified TikTok handles, never arbitrary input', () => {
-  assert.deepEqual([PPAN, SRIHIW, NNSHOP, ASHOP, MYU, BUBPA, KOOL, BOOM].map(creatorAutomationLineLabel),
-    ['@punpanshop888', '@srihiw', '@nnshop5719', '@ashopbytheta', '@myushop4', '@bubpa_shop189', '@koolkool888', '@boomkan']);
+  assert.deepEqual([PPAN, SRIHIW, NNSHOP, ASHOP, MYU, BUBPA, KOOL, BOOM, LUCKY].map(creatorAutomationLineLabel),
+    ['@punpanshop888', '@srihiw', '@nnshop5719', '@ashopbytheta', '@myushop4', '@bubpa_shop189', '@koolkool888', '@boomkan', '@luckyandrich59']);
   assert.throws(() => creatorAutomationLineLabel('a_new_unverified_creator'));
   assert.equal(parseCreatorPolicyText('ตั้งเพดาน koolkool888 5000'), null);
   assert.equal(parseCreatorPolicyText('ตั้งเพดาน boomkan 5000'), null);
+  assert.equal(parseCreatorPolicyText('ตั้งเพดาน luckyandrich59 5000'), null);
 });
 
 function pair(store, owner, now = NOW) {
@@ -53,8 +55,8 @@ function reserve(store, clientId, outcome = 'APPLIED_VERIFIED') {
 }
 
 function serviceWith(store, { ownerHash = null, nnOwnerHash = null, asOwnerHash = null, myuOwnerHash = null, bubpaOwnerHash = null,
-  koolOwnerHash = null, boomOwnerHash = null, asUseSrihiw = false, myuUseSrihiw = false, bubpaUseSrihiw = false,
-  koolUseSrihiw = false, boomUseSrihiw = false, fail = null } = {}) {
+  koolOwnerHash = null, boomOwnerHash = null, luckyOwnerHash = null, asUseSrihiw = false, myuUseSrihiw = false, bubpaUseSrihiw = false,
+  koolUseSrihiw = false, boomUseSrihiw = false, luckyUseSrihiw = false, fail = null } = {}) {
   const attempts = [];
   let now = NOW;
   let error = fail;
@@ -66,6 +68,7 @@ function serviceWith(store, { ownerHash = null, nnOwnerHash = null, asOwnerHash 
     creatorWebMyushop4LineSharedOwnerSha256: myuOwnerHash, creatorWebBubpaShop189LineSharedOwnerSha256: bubpaOwnerHash,
     creatorWebKoolkool888LineSharedOwnerSha256: koolOwnerHash, creatorWebKoolkool888LineUseSrihiwOwner: koolUseSrihiw,
     creatorWebBoomkanLineSharedOwnerSha256: boomOwnerHash, creatorWebBoomkanLineUseSrihiwOwner: boomUseSrihiw,
+    creatorWebLuckyandrich59LineSharedOwnerSha256: luckyOwnerHash, creatorWebLuckyandrich59LineUseSrihiwOwner: luckyUseSrihiw,
     creatorWebAshopbythetaLineUseSrihiwOwner: asUseSrihiw,
     creatorWebMyushop4LineUseSrihiwOwner: myuUseSrihiw, creatorWebBubpaShop189LineUseSrihiwOwner: bubpaUseSrihiw,
     now: () => now, logger: { info() {} }, line: { async push(to, msg, key) {
@@ -327,6 +330,77 @@ test('boomkan opt-in never inherits another scope consent, rejects conflicting b
   assert.equal(allowed.service.creatorWebAutoLineRecipient(BOOM), null);
   assert.deepEqual(await allowed.service.processCreatorWebLineUpdates(), []);
   assert.equal(allowed.attempts.length, 2);
+});
+
+test('luckyandrich59 private LINE consent is independent, exact and never inherits a rotated or conflicting recipient', async t => {
+  const store = new SqliteStore();
+  t.after(() => store.close());
+  setupStore(store);
+  store.updateCreatorWebCap({ clientId: LUCKY, revision: 0, capMinor: 900_000, actorUserId: 42, now: NOW });
+  const operationId = reserve(store, LUCKY);
+  const incident = { incidentId: randomUUID(), advertiserName: 'มาดูกันต์', tiktokUsername: LUCKY, failedChecks: 10 };
+  assert.equal(store.enqueueCreatorCheckFailureAlert({ clientId: LUCKY, alert: incident, recipientUserId: OWNER, now: NOW }), 'PENDING');
+  const wrongHash = createHash('sha256').update(REPLACEMENT).digest('hex');
+  for (const flags of [{ ownerHash: HASH, boomUseSrihiw: true }, { ownerHash: HASH, luckyUseSrihiw: 'true' }, { luckyUseSrihiw: true },
+    { ownerHash: wrongHash, luckyUseSrihiw: true, luckyOwnerHash: HASH },
+    { ownerHash: HASH, luckyUseSrihiw: true, luckyOwnerHash: wrongHash },
+    { ownerHash: HASH, luckyUseSrihiw: true, luckyOwnerHash: '' },
+    { ownerHash: HASH, luckyUseSrihiw: true, luckyOwnerHash: 'bad-hash' }]) {
+    const denied = serviceWith(store, flags);
+    assert.equal(denied.service.creatorWebAutoLineRecipient(LUCKY), null);
+    assert.deepEqual(await denied.service.processCreatorWebLineUpdates(), []);
+    assert.deepEqual(denied.attempts, []);
+  }
+  assert.equal(serviceWith(store, { luckyOwnerHash: HASH }).service.creatorWebAutoLineRecipient(LUCKY), OWNER);
+  const allowed = serviceWith(store, { ownerHash: HASH, luckyUseSrihiw: true });
+  assert.equal(allowed.service.creatorWebAutoLineRecipient(LUCKY), OWNER);
+  assert.equal(allowed.service.creatorWebAutoLineRecipient(BOOM), null);
+  const result = await allowed.service.processCreatorWebLineUpdates();
+  assert.deepEqual(result.map(r => [r.clientId, r.type, r.status]), [[LUCKY, 'AUTO_BUDGET_RESULT', 'LINE_ACCEPTED'], [LUCKY, 'AUTO_CHECK_FAILURES', 'LINE_ACCEPTED']]);
+  assert.equal(allowed.attempts.length, 2);
+  assert.equal(allowed.attempts[0].to, OWNER);
+  assert.match(allowed.attempts[0].msg.text, /^✅ @luckyandrich59 — /);
+  assert.match(allowed.attempts[1].msg.text, /บัญชีโฆษณา: มาดูกันต์\nTikTok: @luckyandrich59\n/);
+  assert.equal(store.getCreatorAutoLineResult({ clientId: LUCKY, operationId }), 'ACCEPTED');
+  assert.equal(store.getCreatorAutoLineResult({ clientId: BOOM, operationId }), 'UNKNOWN');
+  assert.deepEqual(await allowed.service.processCreatorWebLineUpdates(), []);
+  reserve(store, LUCKY);
+  store.revokeLineApprover({ clientId: PPAN, lineUserId: OWNER, revokedAt: at(1000) });
+  pair(store, REPLACEMENT, at(1000));
+  allowed.advance(1000);
+  assert.equal(allowed.service.creatorWebAutoLineRecipient(LUCKY), null);
+  assert.deepEqual(await allowed.service.processCreatorWebLineUpdates(), []);
+  assert.equal(allowed.attempts.length, 2);
+});
+
+test('adding luckyandrich59 leaves old leases, unknown fences, SQL guards and outbox proofs unchanged across restart', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'luckyandrich59-additive-test-'));
+  const filename = join(dir, 'fixture.sqlite');
+  let store = new SqliteStore(filename);
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  setupStore(store);
+  store.updateCreatorWebCap({ clientId: BUBPA, revision: 0, capMinor: 900_000, actorUserId: 42, now: NOW });
+  const oldUnknown = reserve(store, BUBPA, 'OUTCOME_UNKNOWN');
+  reserve(store, PPAN);
+  const tables = ['creator_auto_policies', 'creator_web_policy_leases', 'creator_web_auto_line_deliveries', 'creator_web_unknown_recoveries'];
+  const readOld = () => Object.fromEntries(tables.map(table => [table,
+    store.db.prepare(`SELECT * FROM ${table} WHERE client_id<>? ORDER BY rowid`).all(LUCKY)]));
+  const schema = () => store.db.prepare("SELECT type,name,sql FROM sqlite_schema WHERE name LIKE 'creator_%' ORDER BY type,name").all();
+  const before = readOld(), guards = schema();
+  store.close();
+  store = new SqliteStore(filename);
+  assert.equal(store.getCreatorWebPolicyState({ clientId: LUCKY }), null);
+  store.updateCreatorWebCap({ clientId: LUCKY, revision: 0, capMinor: 900_000, actorUserId: 42, now: NOW });
+  reserve(store, LUCKY);
+  assert.deepEqual(readOld(), before);
+  assert.deepEqual(schema(), guards);
+  assert.equal(store.getCreatorWebPolicyState({ clientId: BUBPA }).locked, true);
+  assert.equal(store.getCreatorAutoLineResult({ clientId: BUBPA, operationId: oldUnknown }), 'UNKNOWN');
+  assert.equal(store.db.prepare('PRAGMA foreign_key_check').all().length, 0);
+  store.close();
+  store = new SqliteStore(filename);
+  assert.deepEqual(readOld(), before);
+  assert.deepEqual(schema(), guards);
 });
 
 test('adding boomkan to an existing SQLite file preserves every old policy, lease fence, delivery proof and claim', t => {
