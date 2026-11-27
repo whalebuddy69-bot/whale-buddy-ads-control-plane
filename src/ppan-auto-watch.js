@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { CREATOR_AUTOMATION_WEB_URL } from "./creator-policy.js";
 import { creatorAutomationLineLabel, retryableCreatorAutoLineError, validCreatorLineRecipient } from "./creator-web-auto-line.js";
+import { creatorLineFailure } from './creator-line-health.js';
 
 const CLIENT = "punpan_020";
 export const PPAN_AUTO_WATCH_URL = "https://gmv-max-report-production-3251.up.railway.app/internal/creator/punpan_020/auto-watch";
@@ -77,8 +78,13 @@ export async function processPpanAutoWatch({ read, store, line, resolveOwner, cl
   const claim = store.claimPpanAutoWatchAlert({ alert, ownerHash, now: clock() });
   if (!claim || resolveOwner() !== owner || Date.parse(claim.expiresAt) <= clock().getTime()) return null;
   let outcome = "ACCEPTED";
-  try { await line.push(owner, { type: "text", text: `⚠️ ${creatorAutomationLineLabel(CLIENT)} — ${ALERT_COPY[alert.kind]}\nดูรายละเอียด: ${CREATOR_AUTOMATION_WEB_URL}` }, claim.retryKey); }
-  catch (error) { outcome = retryableCreatorAutoLineError(error) ? "RETRYABLE" : "UNCONFIRMED"; }
+  let failure = null;
+  try { await line.push(owner, { type: "text", text: `⚠️ ${creatorAutomationLineLabel(CLIENT)} — ${ALERT_COPY[alert.kind]}\nดูรายละเอียด: ${CREATOR_AUTOMATION_WEB_URL}` },
+    claim.retryKey, { maxAttempts: 1, timeoutMs: 4500 }); }
+  catch (error) { failure = creatorLineFailure(error); outcome = retryableCreatorAutoLineError(error) ? "RETRYABLE" : "UNCONFIRMED"; }
+  store.recordCreatorLineDiagnostic?.({ clientId: CLIENT, lane: 'PPAN_AUTO_WATCH', itemId: claim.retryKey,
+    errorCode: failure?.code ?? null, httpStatus: failure?.status ?? null, quotaHold: failure?.quotaHold ?? false,
+    accepted: outcome === 'ACCEPTED', now: clock() });
   const result = store.finishPpanAutoWatchAlert({ alert, claimToken: claim.claimToken, outcome, now: clock() });
   if (!result) return null;
   const event = { event: "creator_ppan_auto_watch", kind: alert.kind, status: result === "ACCEPTED" ? "LINE_ACCEPTED" :

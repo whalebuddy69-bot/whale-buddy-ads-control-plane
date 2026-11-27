@@ -20,6 +20,7 @@ import {
   parseCreatorPolicyPostback, parseCreatorPolicyText, SRIHIW_CREATOR_POLICY_CLIENT
 } from "./creator-policy.js";
 import { creatorAutomationLineLabel, isExplicitCreatorSharedOwner, retryableCreatorAutoLineError, validCreatorLineRecipient } from "./creator-web-auto-line.js";
+import { creatorLineFailure } from './creator-line-health.js';
 import { processPpanAutoWatch } from "./ppan-auto-watch.js";
 import { evaluateCreatorBudgetPreview } from "./creator-budget-preview.js";
 import { CREATOR_BINDING } from "./creator-read.js";
@@ -340,6 +341,7 @@ export class BudgetGuardService {
     creatorRead = null,
     creatorBudgetTest = null,
     creatorWebLineUpdatesEnabled = false,
+    creatorWebIndependentLineWorker = false,
     creatorWebSrihiwLineSharedOwnerSha256 = null,
     creatorWebNnshop5719LineSharedOwnerSha256 = null,
     creatorWebAshopbythetaLineSharedOwnerSha256 = null,
@@ -368,6 +370,10 @@ export class BudgetGuardService {
     this.creatorRead = creatorRead;
     this.creatorBudgetTest = creatorBudgetTest;
     this.creatorWebLineUpdatesEnabled = creatorWebLineUpdatesEnabled;
+    this.creatorWebIndependentLineWorker = creatorWebIndependentLineWorker === true;
+    this.creatorLineWorker = { lastStartedAt: null, lastCompletedAt: null, inProgress: false, lastErrorCode: null };
+    this.creatorLineCursor = 0;
+    this.creatorLineAlertFirst = false;
     this.creatorWebSharedOwnerSha256 = Object.freeze({
       [SRIHIW_CREATOR_POLICY_CLIENT]: creatorWebSrihiwLineSharedOwnerSha256,
       [NNSHOP5719_CREATOR_POLICY_CLIENT]: creatorWebNnshop5719LineSharedOwnerSha256,
@@ -630,6 +636,20 @@ export class BudgetGuardService {
       sendsAdCommands: false };
   }
 
+  async creatorLineHealth() {
+    const quota = typeof this.line?.readQuota === 'function' ? await this.line.readQuota() : {
+      state: 'UNAVAILABLE', limit: null, used: null, checkedAt: null, errorCode: 'LINE_QUOTA_UNAVAILABLE' };
+    const stats = this.store.getCreatorLineDeliveryStatistics();
+    const count = (clientId, state) => stats.states.filter(row => row.state === state && (clientId === null || row.client_id === clientId))
+      .reduce((total, row) => total + row.n, 0);
+    return { schemaVersion: 1, checkedAt: this.now().toISOString(), quota, worker: { ...this.creatorLineWorker },
+      deliveries: { pending: count(null, 'PENDING'), unconfirmed: count(null, 'UNCONFIRMED'), expired: count(null, 'EXPIRED'),
+        reserved: count(null, 'RESERVED'), lastAcceptedAt: stats.lastAcceptedAt },
+      clients: CREATOR_WEB_POLICY_CLIENTS.map(clientId => ({ clientId, recipientReady: this.creatorWebAutoLineRecipient(clientId) !== null,
+        pending: count(clientId, 'PENDING'), unconfirmed: count(clientId, 'UNCONFIRMED'),
+        lastErrorCode: stats.errors.find(row => row.client_id === clientId)?.error_code ?? null })) };
+  }
+
   creatorWebAutoLineRecipient(clientId) {
     if (!CREATOR_WEB_POLICY_CLIENTS.includes(clientId) ||
       !this.creatorWebLineUpdatesHealth().enabled || this.executionEnabled !== false || typeof this.line?.push !== "function" ||
@@ -665,11 +685,12 @@ export class BudgetGuardService {
       resolveOwner: () => this.creatorWebAutoLineRecipient(CREATOR_PREVIEW_CLIENT), clock: this.now, logger: this.logger });
   }
 
-  async #processCreatorWebAutoLineUpdates() {
+  async #processCreatorWebAutoLineUpdates({ clientIds = CREATOR_WEB_POLICY_CLIENTS, budget } = {}) {
     const results = [];
     // Bounded work per tick. Separate claims and exact recipient checks prevent
     // a second worker or a rotated pairing from re-routing a pending notice.
-    for (const clientId of CREATOR_WEB_POLICY_CLIENTS) {
+    for (const clientId of clientIds) {
+      if (budget && (budget.remaining <= 0 || this.now().getTime() >= budget.deadline)) break;
       const recipientUserId = this.creatorWebAutoLineRecipient(clientId);
       if (!recipientUserId) continue;
       const delivery = this.store.claimCreatorWebAutoLineDelivery({ clientId, recipientUserId, now: this.now() });
@@ -677,11 +698,19 @@ export class BudgetGuardService {
         delivery.clientId !== clientId || delivery.recipientUserId !== recipientUserId ||
         Date.parse(delivery.claimExpiresAt) <= this.now().getTime()) continue;
       let result = "ACCEPTED";
+      let failure = null;
+      if (budget) budget.remaining--;
       try {
-        await this.line.push(recipientUserId, { type: "text", text: delivery.messageText }, delivery.retryKey);
+        await this.line.push(recipientUserId, { type: "text", text: delivery.messageText }, delivery.retryKey,
+          { maxAttempts: 1, timeoutMs: budget ? Math.max(1, Math.min(4500, budget.deadline - this.now().getTime())) : 4500 });
       } catch (error) {
+        failure = creatorLineFailure(error);
+        this.creatorLineWorker.lastErrorCode = failure.code;
         result = retryableCreatorAutoLineError(error) ? "RETRYABLE" : "UNCONFIRMED";
       }
+      this.store.recordCreatorLineDiagnostic({ clientId, lane: 'AUTO_BUDGET_RESULT', itemId: delivery.operationId,
+        errorCode: failure?.code ?? null, httpStatus: failure?.status ?? null, quotaHold: failure?.quotaHold ?? false,
+        accepted: result === 'ACCEPTED', now: this.now() });
       const state = this.store.finishCreatorWebAutoLineDelivery({ operationId: delivery.operationId, claimToken: delivery.claimToken,
         result, now: this.now() });
       if (!state) continue;
@@ -693,18 +722,26 @@ export class BudgetGuardService {
     return results;
   }
 
-  async #processCreatorCheckFailureLineUpdates() {
+  async #processCreatorCheckFailureLineUpdates({ clientIds = CREATOR_WEB_POLICY_CLIENTS, budget } = {}) {
     if (typeof this.store.claimCreatorCheckFailureAlert !== "function" || typeof this.store.finishCreatorCheckFailureAlert !== "function") return [];
     const results = [];
-    for (const clientId of CREATOR_WEB_POLICY_CLIENTS) {
+    for (const clientId of clientIds) {
+      if (budget && (budget.remaining <= 0 || this.now().getTime() >= budget.deadline)) break;
       const owner = this.creatorWebAutoLineRecipient(clientId);
       if (!owner) continue;
       const alert = this.store.claimCreatorCheckFailureAlert({ clientId, recipientUserId: owner, now: this.now() });
       if (!alert || alert.clientId !== clientId || this.creatorWebAutoLineRecipient(clientId) !== owner ||
         Date.parse(alert.claimExpiresAt) <= this.now().getTime()) continue;
       let result = "ACCEPTED";
-      try { await this.line.push(owner, { type: "text", text: alert.messageText }, alert.retryKey); }
-      catch (error) { result = retryableCreatorAutoLineError(error) ? "RETRYABLE" : "UNCONFIRMED"; }
+      let failure = null;
+      if (budget) budget.remaining--;
+      try { await this.line.push(owner, { type: "text", text: alert.messageText }, alert.retryKey,
+        { maxAttempts: 1, timeoutMs: budget ? Math.max(1, Math.min(4500, budget.deadline - this.now().getTime())) : 4500 }); }
+      catch (error) { failure = creatorLineFailure(error); this.creatorLineWorker.lastErrorCode = failure.code;
+        result = retryableCreatorAutoLineError(error) ? "RETRYABLE" : "UNCONFIRMED"; }
+      this.store.recordCreatorLineDiagnostic({ clientId, lane: 'AUTO_CHECK_FAILURES', itemId: alert.incidentId,
+        errorCode: failure?.code ?? null, httpStatus: failure?.status ?? null, quotaHold: failure?.quotaHold ?? false,
+        accepted: result === 'ACCEPTED', now: this.now() });
       const state = this.store.finishCreatorCheckFailureAlert({ clientId, incidentId: alert.incidentId, claimToken: alert.claimToken,
         result, now: this.now() });
       if (!state) continue;
@@ -718,12 +755,20 @@ export class BudgetGuardService {
 
   // Alert-only channel. Never accepts a budget or approval from LINE.
   async processCreatorWebLineUpdates() {
+    if (this.creatorLineWorker.inProgress) return [];
+    this.creatorLineWorker = { ...this.creatorLineWorker, inProgress: true, lastStartedAt: this.now().toISOString(), lastErrorCode: null };
+    try { return await this.#runCreatorWebLineUpdates(); }
+    catch (error) { this.creatorLineWorker.lastErrorCode = 'LINE_WORKER_UNAVAILABLE'; throw error; }
+    finally { this.creatorLineWorker.inProgress = false; this.creatorLineWorker.lastCompletedAt = this.now().toISOString(); }
+  }
+
+  async #runCreatorWebLineUpdates() {
     if (!this.creatorWebLineUpdatesHealth().enabled) return [];
     const client = this.#clientById(CREATOR_PREVIEW_CLIENT);
     if (client?.lineControl?.enabled !== true || client.advertiserId !== CREATOR_BINDING.advertiserId ||
       client.campaignSelector?.expectedTikTokAccountId !== CREATOR_BINDING.tiktokAccountId) return [];
     const owners = this.store.listLineApprovers({ clientId: client.id });
-    if (owners.length !== 1 || owners[0].active !== true) return [];
+    if (owners.length !== 1 || owners[0].active !== true) { this.creatorLineWorker.lastErrorCode = 'LINE_RECIPIENT_UNAVAILABLE'; return []; }
     const ownerId = owners[0].lineUserId;
     const creatorName = creatorAutomationLineLabel(client.id);
     const authorized = () => {
@@ -731,26 +776,43 @@ export class BudgetGuardService {
       return current.length === 1 && current[0].active === true && current[0].lineUserId === ownerId;
     };
     const results = [];
+    const budget = { remaining: 2, deadline: this.now().getTime() + 8000 };
+    const holdAfter = this.store.getCreatorLineQuotaHoldAfter?.() ?? null;
+    if (holdAfter && typeof this.line.readQuota === 'function') {
+      const quota = await this.line.readQuota({ after: Date.parse(holdAfter) });
+      if (['AVAILABLE','UNLIMITED'].includes(quota.state) && quota.checkedAt) this.store.releaseCreatorLineQuotaHolds({ checkedAt: quota.checkedAt });
+    }
+    const start = this.creatorLineCursor;
+    this.creatorLineCursor = (start + 1) % CREATOR_WEB_POLICY_CLIENTS.length;
+    const workers = this.creatorLineAlertFirst ? [this.#processCreatorCheckFailureLineUpdates.bind(this), this.#processCreatorWebAutoLineUpdates.bind(this)]
+      : [this.#processCreatorWebAutoLineUpdates.bind(this), this.#processCreatorCheckFailureLineUpdates.bind(this)];
+    this.creatorLineAlertFirst = !this.creatorLineAlertFirst;
+    for (let offset = 0; offset < CREATOR_WEB_POLICY_CLIENTS.length; offset++) {
+      const clientId = CREATOR_WEB_POLICY_CLIENTS[(start + offset) % CREATOR_WEB_POLICY_CLIENTS.length];
+      for (const work of workers) results.push(...await work({ clientIds: [clientId], budget }));
+      if (budget.remaining <= 0 || this.now().getTime() >= budget.deadline) break;
+    }
     const push = async (type, key, body) => {
-      if (!authorized()) return;
+      if (!authorized() || budget.remaining <= 0 || this.now().getTime() >= budget.deadline) return;
+      budget.remaining--;
       let status = "LINE_ACCEPTED";
-      try { await this.line.push(ownerId, { type: "text", text: `${body}\nดูรายละเอียด: ${AUTOMATION_WEB}` }, stableRetryKey(type, key, ownerId)); }
+      try { await this.line.push(ownerId, { type: "text", text: `${body}\nดูรายละเอียด: ${AUTOMATION_WEB}` }, stableRetryKey(type, key, ownerId),
+        { maxAttempts: 1, timeoutMs: Math.max(1, Math.min(4500, budget.deadline - this.now().getTime())) }); }
       catch { status = "LINE_UNCONFIRMED"; }
       const event = { event: "creator_web_line_update", type, status };
       this.logger.info?.(JSON.stringify(event));
       results.push(event);
     };
-    for (const notice of this.store.claimCreatorWebLineNotices({ now: this.now(), limit: 2 })) {
+    for (const notice of budget.remaining > 0 && this.now().getTime() < budget.deadline ? this.store.claimCreatorWebLineNotices({ now: this.now(), limit: 1 }) : []) {
       if (!["APPLIED_VERIFIED", "OUTCOME_UNKNOWN"].includes(notice.outcome)) continue;
       await push("WEB_BUDGET_RESULT", notice.operationId, notice.outcome === "APPLIED_VERIFIED"
         ? `✅ ${creatorName} — ปรับงบผ่านเว็บสำเร็จ และอ่านผลกลับจาก TikTok แล้ว`
         : `⚠️ ${creatorName} — ยังยืนยันผลการปรับงบจาก TikTok ไม่ได้ ระบบระงับรายการใหม่และจะไม่ส่งคำสั่งซ้ำ`);
     }
-    results.push(...await this.#processCreatorWebAutoLineUpdates());
-    results.push(...await this.#processCreatorCheckFailureLineUpdates());
 
     const now = this.now(), slot = creatorWebDigestSlot(now);
-    if (!slot || !authorized() || this.store.getReportSubscription({ clientId: client.id, lineUserId: ownerId })?.enabled === true) return results;
+    if (!slot || !authorized() || budget.remaining <= 0 || this.now().getTime() >= budget.deadline ||
+      this.store.getReportSubscription({ clientId: client.id, lineUserId: ownerId })?.enabled === true) return results;
     const entry = this.creatorRead.getReadSnapshot(client.id);
     const data = entry?.snapshot;
     const date = bangkokLocalDate(now);
@@ -3716,7 +3778,7 @@ export class BudgetGuardService {
         outcomes.push({ type: "REPORT", clientId: client.id, status: "FAILED_NEXT_INTERVAL" });
       }
     }
-    if (this.creatorWebLineUpdatesEnabled) {
+    if (this.creatorWebLineUpdatesEnabled && !this.creatorWebIndependentLineWorker) {
       try { outcomes.push(...await this.processCreatorWebLineUpdates()); }
       catch { this.logger.warn?.(JSON.stringify({ event: "creator_web_line_update", status: "UNAVAILABLE" })); }
     }

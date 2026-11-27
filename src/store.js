@@ -25,6 +25,7 @@ import {
   validCreatorCheckFailureIncidentId, validCreatorLineRecipient,
 } from './creator-web-auto-line.js';
 import { PPAN_AUTO_WATCH_RECENT_MS, PPAN_AUTO_WATCH_STALE_MS, validPpanAutoWatchAlert } from './ppan-auto-watch.js';
+import { isCreatorLineErrorCode } from './creator-line-health.js';
 
 const WEBHOOK_STATUSES = new Set(['RECEIVED', 'PROCESSING', 'PROCESSED', 'FAILED']);
 const AUTO_BOOST_TERMINAL_STATUSES = new Set([
@@ -630,6 +631,36 @@ export class SqliteStore {
 
       CREATE INDEX IF NOT EXISTS creator_web_check_failure_alerts_pending
         ON creator_web_check_failure_alerts(client_id, recipient_sha256, next_attempt_at) WHERE state='PENDING';
+
+      -- Mutable diagnostics are separate from immutable budget/delivery proof.
+      CREATE TABLE IF NOT EXISTS creator_line_delivery_diagnostics (
+        lane TEXT NOT NULL CHECK(lane IN ('AUTO_BUDGET_RESULT','AUTO_CHECK_FAILURES','PPAN_AUTO_WATCH')),
+        item_id TEXT NOT NULL, client_id TEXT NOT NULL,
+        error_code TEXT, http_status INTEGER CHECK(http_status IS NULL OR http_status BETWEEN 100 AND 599),
+        quota_hold INTEGER NOT NULL DEFAULT 0 CHECK(quota_hold IN (0,1)),
+        last_attempt_at TEXT NOT NULL,last_accepted_at TEXT,
+        PRIMARY KEY(lane,item_id)
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS creator_web_not_sent_cancellations (
+        operation_id TEXT PRIMARY KEY,client_id TEXT NOT NULL,policy_revision INTEGER NOT NULL CHECK(policy_revision>0),
+        campaign_id TEXT,provider_not_sent INTEGER NOT NULL CHECK(provider_not_sent=1),created_at TEXT NOT NULL,
+        FOREIGN KEY(client_id) REFERENCES creator_auto_policies(client_id)
+      ) STRICT;
+      CREATE TRIGGER IF NOT EXISTS creator_web_cancel_immutable_update BEFORE UPDATE ON creator_web_not_sent_cancellations BEGIN
+        SELECT RAISE(ABORT,'Creator no-send cancellation is immutable');
+      END;
+      CREATE TRIGGER IF NOT EXISTS creator_web_cancel_immutable_delete BEFORE DELETE ON creator_web_not_sent_cancellations BEGIN
+        SELECT RAISE(ABORT,'Creator no-send cancellation is immutable');
+      END;
+      CREATE TRIGGER IF NOT EXISTS creator_web_cancel_prevents_late_lease BEFORE INSERT ON creator_web_policy_leases
+      WHEN EXISTS(SELECT 1 FROM creator_web_not_sent_cancellations c WHERE c.operation_id=NEW.operation_id) BEGIN
+        SELECT RAISE(ABORT,'Creator acquisition was durably cancelled');
+      END;
+      CREATE TRIGGER IF NOT EXISTS creator_web_cancel_preserves_no_send BEFORE UPDATE OF outcome ON creator_web_policy_leases
+      WHEN NEW.outcome IS NOT 'NOT_SENT' AND EXISTS(SELECT 1 FROM creator_web_not_sent_cancellations c WHERE c.operation_id=OLD.operation_id) BEGIN
+        SELECT RAISE(ABORT,'Creator no-send outcome is immutable');
+      END;
 
       CREATE TABLE IF NOT EXISTS creator_ppan_auto_watch_contact (
         id INTEGER PRIMARY KEY CHECK(id=1),
@@ -4916,6 +4947,9 @@ export class SqliteStore {
     positiveInteger(revision, 'revision');
     const at = requiredIsoTime(now, 'now');
     return this.#transaction(() => {
+      if (this.db.prepare('SELECT 1 FROM creator_web_not_sent_cancellations WHERE operation_id=?').get(operationId)) {
+        throw new DomainError('CREATOR_WEB_ACQUIRE_CANCELLED', 'Creator acquisition was durably cancelled');
+      }
       const existing = this.db.prepare('SELECT * FROM creator_web_policy_leases WHERE operation_id = ?').get(operationId);
       if (existing?.quarantined_by_recovery_id) throw new DomainError('CREATOR_WEB_LEASE_QUARANTINED', 'Creator UNKNOWN operation was quarantined and cannot be retried');
       const state = this.getCreatorWebPolicyState({ clientId });
@@ -5002,8 +5036,11 @@ export class SqliteStore {
       const autoDelivery = this.db.prepare('SELECT state FROM creator_web_auto_line_deliveries WHERE operation_id = ? AND client_id = ?')
         .get(operationId, clientId);
       if (autoDelivery && outcome === 'APPLIED_VERIFIED') {
-        this.db.prepare(`UPDATE creator_web_auto_line_deliveries SET state = 'PENDING', verified_at = ?, next_attempt_at = ?
-          WHERE operation_id = ? AND client_id = ? AND state = 'RESERVED'`).run(at, at, operationId, clientId);
+        const expired = Date.parse(at) - Date.parse(existing.acquired_at) >= CREATOR_AUTO_LINE_RETRY_WINDOW_MS;
+        this.db.prepare(`UPDATE creator_web_auto_line_deliveries SET state = ?, verified_at = ?, next_attempt_at = ?
+          WHERE operation_id = ? AND client_id = ? AND state = 'RESERVED'`).run(expired ? 'EXPIRED' : 'PENDING', at, expired ? null : at, operationId, clientId);
+        if (expired && autoDelivery.state === 'RESERVED') this.#insertAudit({ eventType: 'CREATOR_WEB_AUTO_LINE_STALE_HANDOFF', actorType: 'SYSTEM', occurredAt: at,
+          details: { clientId, operationId, status: 'EXPIRED', financialOutcome: 'APPLIED_VERIFIED', noSuccessNotice: true } });
       } else if (autoDelivery && outcome !== 'OUTCOME_UNKNOWN') {
         this.db.prepare(`UPDATE creator_web_auto_line_deliveries SET state = 'NOT_APPLIED'
           WHERE operation_id = ? AND client_id = ? AND state = 'RESERVED'`).run(operationId, clientId);
@@ -5023,6 +5060,46 @@ export class SqliteStore {
     });
   }
 
+  cancelCreatorWebNotSentLease({ clientId, operationId, revision, providerNotSent, campaignId, now } = {}) {
+    assertCreatorWebPolicyClient(clientId);
+    if (!validCreatorWebOperationId(operationId) || providerNotSent !== true ||
+      (campaignId !== undefined && (typeof campaignId !== 'string' || !CREATOR_WEB_CAMPAIGN_ID.test(campaignId)))) {
+      throw new DomainError('INVALID_REQUEST', 'Invalid authoritative no-send cancellation');
+    }
+    positiveInteger(revision, 'revision');
+    const at = requiredIsoTime(now, 'now');
+    return this.#transaction(() => {
+      const state = this.getCreatorWebPolicyState({ clientId });
+      const receipt = () => ({ clientId, operationId, status: 'NOT_SENT', acquireCancelled: true,
+        locked: this.getCreatorWebPolicyState({ clientId }).locked });
+      const previous = this.db.prepare('SELECT * FROM creator_web_not_sent_cancellations WHERE operation_id=?').get(operationId);
+      if (previous) {
+        if (previous.client_id !== clientId || previous.policy_revision !== revision || previous.campaign_id !== (campaignId ?? null)) {
+          throw new DomainError('CREATOR_WEB_CANCELLATION_CONFLICT', 'Creator no-send cancellation cannot be overwritten');
+        }
+        return receipt();
+      }
+      const lease = this.db.prepare('SELECT * FROM creator_web_policy_leases WHERE operation_id=?').get(operationId);
+      if (!state || (state.writeCampaignId ? campaignId !== state.writeCampaignId : campaignId !== undefined) ||
+        (lease && (lease.client_id !== clientId || lease.policy_revision !== revision || lease.quarantined_by_recovery_id !== null ||
+          lease.campaign_id !== (campaignId ?? null) || ![null,'NOT_SENT'].includes(lease.outcome) || at < lease.acquired_at))) {
+        throw new DomainError('CREATOR_WEB_CANCELLATION_CONFLICT', 'Creator no-send cancellation evidence conflicts');
+      }
+      this.db.prepare(`INSERT INTO creator_web_not_sent_cancellations
+        (operation_id,client_id,policy_revision,campaign_id,provider_not_sent,created_at) VALUES (?,?,?,?,1,?)`)
+        .run(operationId, clientId, revision, campaignId ?? null, at);
+      if (lease?.outcome === null) {
+        this.db.prepare("UPDATE creator_web_policy_leases SET outcome='NOT_SENT',outcome_at=? WHERE operation_id=? AND client_id=? AND outcome IS NULL")
+          .run(at, operationId, clientId);
+        this.db.prepare("UPDATE creator_web_auto_line_deliveries SET state='NOT_APPLIED' WHERE operation_id=? AND client_id=? AND state='RESERVED'")
+          .run(operationId, clientId);
+      }
+      this.#insertAudit({ eventType: 'CREATOR_WEB_ACQUIRE_CANCELLED_NOT_SENT', actorType: 'SYSTEM', occurredAt: at,
+        details: { clientId, operationId, policyRevision: revision, providerNotSent: true, ...(campaignId ? { campaignId } : {}) } });
+      return receipt();
+    });
+  }
+
   claimCreatorWebAutoLineDelivery({ clientId, recipientUserId, now } = {}) {
     assertCreatorWebPolicyClient(clientId);
     if (!validCreatorLineRecipient(recipientUserId)) return null;
@@ -5031,17 +5108,21 @@ export class SqliteStore {
     return this.#transaction(() => {
       this.db.prepare(`UPDATE creator_web_auto_line_deliveries SET state = 'EXPIRED', next_attempt_at = NULL,
         claim_token = NULL, claim_expires_at = NULL
-        WHERE client_id = ? AND state = 'PENDING' AND verified_at <= ? AND (claim_expires_at IS NULL OR claim_expires_at <= ?)`)
+        WHERE client_id = ? AND state = 'PENDING' AND operation_id IN
+          (SELECT operation_id FROM creator_web_policy_leases WHERE acquired_at <= ?) AND (claim_expires_at IS NULL OR claim_expires_at <= ?)`)
         .run(clientId, oldest, at);
       const owners = this.listLineApprovers({ clientId: CREATOR_POLICY_DEFAULTS.clientId });
       if (owners.length !== 1 || owners[0].active !== true || owners[0].lineUserId !== recipientUserId) return null;
       const row = this.db.prepare(`SELECT * FROM creator_web_auto_line_deliveries
         WHERE client_id = ? AND recipient_user_id = ? AND state = 'PENDING' AND next_attempt_at <= ?
-        AND verified_at > ? AND (claim_expires_at IS NULL OR claim_expires_at <= ?)
+        AND operation_id IN (SELECT operation_id FROM creator_web_policy_leases WHERE acquired_at > ?) AND (claim_expires_at IS NULL OR claim_expires_at <= ?)
+        AND NOT EXISTS(SELECT 1 FROM creator_line_delivery_diagnostics n WHERE n.lane='AUTO_BUDGET_RESULT'
+          AND n.item_id=creator_web_auto_line_deliveries.operation_id AND n.quota_hold=1)
         ORDER BY next_attempt_at, verified_at, operation_id LIMIT 1`).get(clientId, recipientUserId, at, oldest, at);
       if (!row) return null;
       const claimToken = randomUUID();
-      const retryUntil = new Date(Date.parse(row.verified_at) + CREATOR_AUTO_LINE_RETRY_WINDOW_MS).toISOString();
+      const origin = this.db.prepare('SELECT acquired_at FROM creator_web_policy_leases WHERE operation_id=?').get(row.operation_id).acquired_at;
+      const retryUntil = new Date(Date.parse(origin) + CREATOR_AUTO_LINE_RETRY_WINDOW_MS).toISOString();
       const claimExpiresAt = new Date(Math.min(Date.parse(retryUntil), Date.parse(at) + CREATOR_AUTO_LINE_CLAIM_MS)).toISOString();
       this.db.prepare(`UPDATE creator_web_auto_line_deliveries SET claim_token = ?, claim_expires_at = ?, attempts = attempts + 1
         WHERE operation_id = ?`).run(claimToken, claimExpiresAt, row.operation_id);
@@ -5104,6 +5185,8 @@ export class SqliteStore {
       if (owners.length !== 1 || owners[0].active !== true || owners[0].lineUserId !== recipientUserId) return null;
       const row = this.db.prepare(`SELECT * FROM creator_web_check_failure_alerts WHERE client_id=? AND recipient_sha256=? AND state='PENDING'
         AND next_attempt_at<=? AND created_at>? AND (claim_expires_at IS NULL OR claim_expires_at<=?)
+        AND NOT EXISTS(SELECT 1 FROM creator_line_delivery_diagnostics n WHERE n.lane='AUTO_CHECK_FAILURES'
+          AND n.item_id=creator_web_check_failure_alerts.incident_id AND n.quota_hold=1)
         ORDER BY next_attempt_at,created_at,incident_id LIMIT 1`).get(clientId, recipientHash, at, oldest, at);
       if (!row) return null;
       const alert = parseCreatorCheckFailureAlert({ incidentId: row.incident_id, advertiserName: row.advertiser_name,
@@ -5135,6 +5218,47 @@ export class SqliteStore {
         WHERE incident_id=? AND client_id=? AND claim_token=?`).run(state, retry ? new Date(nextAttemptMs).toISOString() : null, incidentId, clientId, claimToken);
       return state;
     });
+  }
+
+  recordCreatorLineDiagnostic({ clientId, lane, itemId, errorCode = null, httpStatus = null, quotaHold = false, accepted = false, now } = {}) {
+    assertCreatorWebPolicyClient(clientId);
+    if (!['AUTO_BUDGET_RESULT','AUTO_CHECK_FAILURES','PPAN_AUTO_WATCH'].includes(lane) || !validCreatorWebOperationId(itemId) ||
+      (errorCode !== null && !isCreatorLineErrorCode(errorCode)) || (httpStatus !== null && (!Number.isInteger(httpStatus) || httpStatus < 100 || httpStatus > 599)) ||
+      typeof accepted !== 'boolean' || typeof quotaHold !== 'boolean' || (quotaHold && errorCode !== 'LINE_MONTHLY_QUOTA') ||
+      (accepted && (errorCode !== null || quotaHold))) throw new DomainError('INVALID_REQUEST', 'Invalid safe LINE diagnostic');
+    const at = requiredIsoTime(now, 'now');
+    this.db.prepare(`INSERT INTO creator_line_delivery_diagnostics
+      (lane,item_id,client_id,error_code,http_status,quota_hold,last_attempt_at,last_accepted_at) VALUES (?,?,?,?,?,?,?,?)
+      ON CONFLICT(lane,item_id) DO UPDATE SET error_code=excluded.error_code,http_status=excluded.http_status,quota_hold=excluded.quota_hold,
+        last_attempt_at=excluded.last_attempt_at,last_accepted_at=coalesce(excluded.last_accepted_at,creator_line_delivery_diagnostics.last_accepted_at)
+      WHERE creator_line_delivery_diagnostics.client_id=excluded.client_id AND creator_line_delivery_diagnostics.last_attempt_at<=excluded.last_attempt_at`)
+      .run(lane, itemId, clientId, errorCode, httpStatus, quotaHold ? 1 : 0, at, accepted ? at : null);
+  }
+
+  getCreatorLineQuotaHoldAfter() {
+    return this.db.prepare(`SELECT max(n.last_attempt_at) AS at FROM creator_line_delivery_diagnostics n WHERE n.quota_hold=1 AND
+      ((n.lane='AUTO_BUDGET_RESULT' AND EXISTS(SELECT 1 FROM creator_web_auto_line_deliveries d WHERE d.operation_id=n.item_id AND d.state='PENDING')) OR
+       (n.lane='AUTO_CHECK_FAILURES' AND EXISTS(SELECT 1 FROM creator_web_check_failure_alerts d WHERE d.incident_id=n.item_id AND d.state='PENDING')) OR
+       (n.lane='PPAN_AUTO_WATCH' AND EXISTS(SELECT 1 FROM creator_ppan_auto_watch_alerts d WHERE d.retry_key=n.item_id AND d.state='PENDING')))`)
+      .get().at;
+  }
+
+  releaseCreatorLineQuotaHolds({ checkedAt } = {}) {
+    const at = requiredIsoTime(checkedAt, 'checkedAt');
+    return this.db.prepare('UPDATE creator_line_delivery_diagnostics SET quota_hold=0 WHERE quota_hold=1 AND last_attempt_at<?').run(at).changes;
+  }
+
+  getCreatorLineDeliveryStatistics() {
+    const states = this.db.prepare(`SELECT client_id,state,count(*) AS n FROM
+      (SELECT client_id,state FROM creator_web_auto_line_deliveries UNION ALL SELECT client_id,state FROM creator_web_check_failure_alerts
+        UNION ALL SELECT 'punpan_020' AS client_id,state FROM creator_ppan_auto_watch_alerts)
+      GROUP BY client_id,state`).all();
+    const errors = this.db.prepare(`SELECT client_id,error_code,last_attempt_at FROM creator_line_delivery_diagnostics ORDER BY last_attempt_at DESC,item_id DESC`).all();
+    const lastAcceptedAt = this.db.prepare(`SELECT max(at) AS at FROM
+      (SELECT max(last_accepted_at) AS at FROM creator_line_delivery_diagnostics UNION ALL
+       SELECT max(occurred_at) AS at FROM audit_events WHERE event_type='CREATOR_WEB_AUTO_LINE_DELIVERY'
+         AND json_valid(details_json) AND json_extract(details_json,'$.status')='ACCEPTED')`).get().at;
+    return { states, errors, lastAcceptedAt };
   }
 
   recordPpanAutoWatchContact({ armState, sessionId, now } = {}) {
@@ -5170,6 +5294,7 @@ export class SqliteStore {
           WHERE session_id=? AND kind=? AND incident_key=?`).run(...keys);
         return null;
       }
+      if (this.db.prepare("SELECT 1 FROM creator_line_delivery_diagnostics WHERE lane='PPAN_AUTO_WATCH' AND item_id=? AND quota_hold=1").get(row.retry_key)) return null;
       if (row.next_attempt_at > at || (row.claim_expires_at && row.claim_expires_at > at)) return null;
       const claimToken = randomUUID(), expiresAt = new Date(Date.parse(at) + CREATOR_AUTO_LINE_CLAIM_MS).toISOString();
       this.db.prepare(`UPDATE creator_ppan_auto_watch_alerts SET claim_token=?,claim_expires_at=?,attempts=attempts+1
@@ -5208,7 +5333,8 @@ export class SqliteStore {
         WHERE operation_id = ? AND claim_token = ? AND state = 'PENDING'`).get(operationId, claimToken);
       if (!row || at < row.verified_at) return false;
       const nextAttemptMs = Date.parse(at) + autoLineBackoffMs(row.attempts);
-      const retry = result === 'RETRYABLE' && nextAttemptMs < Date.parse(row.verified_at) + CREATOR_AUTO_LINE_RETRY_WINDOW_MS;
+      const origin = this.db.prepare('SELECT acquired_at FROM creator_web_policy_leases WHERE operation_id=?').get(operationId).acquired_at;
+      const retry = result === 'RETRYABLE' && nextAttemptMs < Date.parse(origin) + CREATOR_AUTO_LINE_RETRY_WINDOW_MS;
       const status = retry ? 'PENDING' : result === 'ACCEPTED' ? 'ACCEPTED' : 'UNCONFIRMED';
       this.db.prepare(`UPDATE creator_web_auto_line_deliveries SET state = ?, next_attempt_at = ?,
         claim_token = NULL, claim_expires_at = NULL WHERE operation_id = ? AND claim_token = ?`)

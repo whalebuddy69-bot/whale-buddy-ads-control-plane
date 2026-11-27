@@ -12,7 +12,7 @@ const CLIENT_ID = CREATOR_POLICY_DEFAULTS.clientId;
 const PATHS = new Map([["ppan", CLIENT_ID], ...EXTRA_CREATOR_WEB_POLICY_CLIENTS.map(clientId => [clientId, clientId])]
   .flatMap(([slug, clientId]) => {
     const root = `/internal/automation/${slug}/policy`;
-    return [[root, { clientId, action: "read" }], ...["cap", "lease", "finish", "check-failure-alert"].map(action => [`${root}/${action}`, { clientId, action }])];
+    return [[root, { clientId, action: "read" }], ...["cap", "lease", "finish", "check-failure-alert", "cancel-not-sent"].map(action => [`${root}/${action}`, { clientId, action }])];
   }));
 const KEY = /^[A-Za-z0-9_-]{43,128}$/;
 const OPERATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -30,7 +30,8 @@ const OUTCOMES = new Set(["NOT_SENT", "PROVIDER_REJECTED", "APPLIED_VERIFIED", "
 const CONFLICTS = new Set([
   "CREATOR_WEB_POLICY_CHANGED", "CREATOR_WEB_POLICY_LOCKED", "CREATOR_WEB_LEASE_EXPIRED",
   "CREATOR_WEB_LEASE_CONFLICT", "CREATOR_WEB_LEASE_NOT_FOUND", "CREATOR_WEB_AUTO_LINE_NOT_READY", "POLICY_CHANGED", "POLICY_LOCKED",
-  "CREATOR_WEB_CHECK_FAILURE_CONFLICT", "CREATOR_WEB_RECOVERY_CONFLICT", "CREATOR_WEB_LEASE_QUARANTINED", "CREATOR_WEB_CAMPAIGN_RESTRICTED"
+  "CREATOR_WEB_CHECK_FAILURE_CONFLICT", "CREATOR_WEB_RECOVERY_CONFLICT", "CREATOR_WEB_LEASE_QUARANTINED", "CREATOR_WEB_CAMPAIGN_RESTRICTED",
+  "CREATOR_WEB_CANCELLATION_CONFLICT", "CREATOR_WEB_ACQUIRE_CANCELLED"
 ]);
 const MAX_BODY_BYTES = 512;
 const digest = (value) => createHash("sha256").update(value).digest();
@@ -38,6 +39,7 @@ const validKey = (value) => typeof value === "string" && value === value.trim() 
 
 function scopeFor(pathname) {
   if (typeof pathname !== "string") return undefined;
+  if (pathname === '/internal/automation/line-health') return { clientId: null, action: 'line-health' };
   if (pathname === BUBPA_RECOVERY_PATH) return { clientId: BUBPA_SHOP189_CREATOR_POLICY_CLIENT, action: "recover-unknown" };
   if (pathname === SRIHIW_LINE_OWNER_PATH) return { clientId: SRIHIW_CREATOR_POLICY_CLIENT, action: "line-owner-binding" };
   const result = LINE_RESULT_PATH.exec(pathname);
@@ -130,7 +132,8 @@ function payloadOf(result, now, clientId = CLIENT_ID) {
 export function createCreatorWebPolicyHandler({ store, key, leaseEnabled = false, srihiwLeaseEnabled = false,
   nnshop5719LeaseEnabled = false, ashopbythetaLeaseEnabled = false, myushop4LeaseEnabled = false, bubpaShop189LeaseEnabled = false,
   koolkool888LeaseEnabled = false, boomkanLeaseEnabled = false, luckyandrich59LeaseEnabled = false, bubpaShop189RecoveryEnabled = false,
-  capWriteEnabled = false, resolveAutoLineRecipient = () => null, resolvePpanOwnerDigest = () => null, clock = () => new Date() } = {}) {
+  capWriteEnabled = false, resolveAutoLineRecipient = () => null, resolvePpanOwnerDigest = () => null,
+  readLineHealth = async () => null, clock = () => new Date() } = {}) {
   const expected = validKey(key) ? digest(key) : null;
   const leaseByClient = new Map([[CLIENT_ID, leaseEnabled], [SRIHIW_CREATOR_POLICY_CLIENT, srihiwLeaseEnabled],
     [NNSHOP5719_CREATOR_POLICY_CLIENT, nnshop5719LeaseEnabled], [ASHOPBYTHETA_CREATOR_POLICY_CLIENT, ashopbythetaLeaseEnabled],
@@ -157,11 +160,11 @@ export function createCreatorWebPolicyHandler({ store, key, leaseEnabled = false
     const capPath = action === "cap";
     const checkFailurePath = action === "check-failure-alert";
     const scopeLeaseEnabled = leaseByClient.get(clientId) === true;
-    const method = ["read", "line-result", "line-owner-binding"].includes(action) ? "GET" : "POST";
+    const method = ["read", "line-result", "line-owner-binding", "line-health"].includes(action) ? "GET" : "POST";
     if (request.method !== method) return fail(response, 405, "METHOD_NOT_ALLOWED", { allow: method });
     if (capPath && capWriteEnabled !== true) return fail(response, 503, "CAP_WRITE_DISABLED");
     if (action === "recover-unknown" && bubpaShop189RecoveryEnabled !== true) return fail(response, 503, "RECOVERY_DISABLED");
-    if (method === "POST" && !capPath && !checkFailurePath && !scopeLeaseEnabled) {
+    if (method === "POST" && !capPath && !checkFailurePath && action !== 'cancel-not-sent' && !scopeLeaseEnabled) {
       return fail(response, 503, "LEASE_DISABLED");
     }
 
@@ -169,6 +172,10 @@ export function createCreatorWebPolicyHandler({ store, key, leaseEnabled = false
       if (method === "GET") {
         if (request.headers["transfer-encoding"] !== undefined || Number(request.headers["content-length"] ?? 0) !== 0) {
           return fail(response, 400, "INVALID_REQUEST");
+        }
+        if (action === 'line-health') {
+          const result = await readLineHealth();
+          return result?.schemaVersion === 1 ? write(response, 200, result) : fail(response, 503, 'LINE_HEALTH_UNAVAILABLE');
         }
         if (action === "line-result") {
           const status = store.getCreatorAutoLineResult({ clientId, operationId: scope.operationId });
@@ -197,6 +204,16 @@ export function createCreatorWebPolicyHandler({ store, key, leaseEnabled = false
       if (!parsed.payload) return fail(response, parsed.status, parsed.code, parsed.status === 413 ? { connection: "close" } : {});
       const input = parsed.payload;
       const now = new Date(clock());
+      if (action === 'cancel-not-sent') {
+        const hasCampaign = Object.hasOwn(input, 'campaignId');
+        const fields = ['operationId', 'revision', 'providerNotSent', ...(hasCampaign ? ['campaignId'] : [])];
+        if (Object.keys(input).length !== fields.length || !fields.every(field => Object.hasOwn(input, field)) ||
+          typeof input.operationId !== 'string' || !OPERATION_ID.test(input.operationId) || !validPositive(input.revision) ||
+          input.providerNotSent !== true || (hasCampaign && (typeof input.campaignId !== 'string' || !CAMPAIGN_ID.test(input.campaignId)))) {
+          return fail(response, 400, 'INVALID_REQUEST');
+        }
+        return write(response, 200, { schemaVersion: 1, ...store.cancelCreatorWebNotSentLease({ clientId, ...input, now }) });
+      }
       if (action === "recover-unknown") {
         const fields = ["recoveryId", "operatorUserId", "oldOperationId", "oldCampaignId", "newCampaignId", "revision", "acknowledgedUnknown"];
         if (Object.keys(input).length !== fields.length || !fields.every(field => Object.hasOwn(input, field)) ||

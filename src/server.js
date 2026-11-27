@@ -214,7 +214,8 @@ export function createHttpServer({
   const shopCallback = createShopCallbackHandler();
   const creatorWebPolicy = createCreatorWebPolicyHandler({ ...creatorWebPolicyOptions, store, clock,
     resolveAutoLineRecipient: (clientId) => service.creatorWebAutoLineRecipient?.(clientId) ?? null,
-    resolvePpanOwnerDigest: () => service.creatorWebPpanOwnerDigest?.() ?? null });
+    resolvePpanOwnerDigest: () => service.creatorWebPpanOwnerDigest?.() ?? null,
+    readLineHealth: () => service.creatorLineHealth?.() ?? null });
   return http.createServer(async (request, response) => {
     const url = new URL(request.url, "http://localhost");
     if (url.pathname === SHOP_CALLBACK_PATH) {
@@ -638,6 +639,7 @@ export async function startFromEnvironment() {
     telemetryAlertsEnabled: runtime.telemetryAlertsEnabled,
     creatorRead,
     creatorWebLineUpdatesEnabled: process.env.CREATOR_WEB_LINE_UPDATES_ENABLED === "true",
+    creatorWebIndependentLineWorker: true,
     creatorWebSrihiwLineSharedOwnerSha256: process.env.CREATOR_WEB_SRIHIW_LINE_SHARED_OWNER_SHA256,
     creatorWebNnshop5719LineSharedOwnerSha256: process.env.CREATOR_WEB_NNSHOP5719_LINE_SHARED_OWNER_SHA256,
     creatorWebAshopbythetaLineSharedOwnerSha256: process.env.CREATOR_WEB_ASHOPBYTHETA_LINE_SHARED_OWNER_SHA256,
@@ -748,6 +750,16 @@ export async function startFromEnvironment() {
   };
   const notificationWorkerTimer = setInterval(runNotificationWorker, 10_000);
   notificationWorkerTimer.unref();
+  // A slow legacy report/webhook cycle cannot block the Creator outbox.
+  let creatorLineRun = null;
+  const runCreatorLineWorker = () => {
+    if (creatorLineRun || !service.creatorWebLineUpdatesEnabled) return;
+    creatorLineRun = service.processCreatorWebLineUpdates().catch(() => {
+      console.warn(JSON.stringify({ event: 'creator_web_line_update', status: 'UNAVAILABLE', errorCode: 'LINE_WORKER_UNAVAILABLE' }));
+    }).finally(() => { creatorLineRun = null; });
+  };
+  const creatorLineWorkerTimer = setInterval(runCreatorLineWorker, 10_000);
+  creatorLineWorkerTimer.unref();
   let creatorReadBusy = false;
   const runCreatorRead = async () => {
     if (creatorReadBusy) return;
@@ -817,6 +829,7 @@ export async function startFromEnvironment() {
   if (creatorRead) setImmediate(runCreatorRead);
   if (creatorBudgetTestTimer) setImmediate(runCreatorBudgetTest);
   setImmediate(runNotificationWorker);
+  setImmediate(runCreatorLineWorker);
 
   const shutdown = () => {
     if (monitorTimer) clearInterval(monitorTimer);
@@ -825,7 +838,9 @@ export async function startFromEnvironment() {
     if (creatorReadTimer) clearInterval(creatorReadTimer);
     if (creatorBudgetTestTimer) clearInterval(creatorBudgetTestTimer);
     clearInterval(notificationWorkerTimer);
-    server.close(() => {
+    clearInterval(creatorLineWorkerTimer);
+    server.close(async () => {
+      if (creatorLineRun) await Promise.race([creatorLineRun, new Promise(resolve => setTimeout(resolve, 5000))]);
       store.close();
       process.exit(0);
     });

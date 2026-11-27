@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { createCreatorLineQuotaReader, creatorLineHttpError, readSmallLineText } from './creator-line-health.js';
 
 const LINE_API_BASE = "https://api.line.me/v2/bot/message";
 
@@ -278,6 +279,7 @@ export class LineClient {
     this.apiBase = apiBase;
     this.replyTimeoutMs = replyTimeoutMs;
     this.pushTimeoutMs = pushTimeoutMs;
+    this.readQuota = createCreatorLineQuotaReader({ accessToken, fetchImpl, apiBase });
   }
 
   async #request(path, payload, { retryKey, timeoutMs = this.pushTimeoutMs } = {}) {
@@ -306,7 +308,9 @@ export class LineClient {
       if (acceptedRequestId) return { duplicate: true, acceptedRequestId };
     }
     if (!response.ok) {
-      const body = await response.text();
+      let body;
+      try { body = await readSmallLineText(response); }
+      catch { const error = creatorLineHttpError(response.status); if (response.status >= 500) error.retryable = true; throw error; }
       let lineError = null;
       try {
         lineError = JSON.parse(body);
@@ -314,9 +318,7 @@ export class LineClient {
         // LINE occasionally returns a non-JSON proxy response; retain only the
         // bounded text already included in the Error message below.
       }
-      const error = new Error(`LINE API ${response.status}: ${body.slice(0, 500)}`);
-      error.status = response.status;
-      error.retryable = response.status === 429 || response.status >= 500;
+      const error = creatorLineHttpError(response.status, body);
       error.recipientPermanent = response.status === 400
         && lineError?.details?.some((detail) => detail?.property === "to") === true;
       throw error;
@@ -332,13 +334,15 @@ export class LineClient {
     );
   }
 
-  async push(to, messages, retryKey = crypto.randomUUID()) {
+  async push(to, messages, retryKey = crypto.randomUUID(), { maxAttempts = 3, timeoutMs = this.pushTimeoutMs } = {}) {
     const payload = { to, messages: Array.isArray(messages) ? messages : [messages] };
     let lastError;
-    for (const waitMs of [0, 200, 800]) {
+    const waits = [0, 200, 800].slice(0, Number.isInteger(maxAttempts) && maxAttempts >= 1 && maxAttempts <= 3 ? maxAttempts : 1);
+    const boundedTimeout = Number.isFinite(timeoutMs) && timeoutMs >= 1 ? Math.min(timeoutMs, this.pushTimeoutMs) : this.pushTimeoutMs;
+    for (const waitMs of waits) {
       if (waitMs) await new Promise((resolve) => setTimeout(resolve, waitMs));
       try {
-        return await this.#request("/push", payload, { retryKey });
+        return await this.#request("/push", payload, { retryKey, timeoutMs: boundedTimeout });
       } catch (error) {
         lastError = error;
         if (!error.retryable && (error.status < 500 || error.status > 599)) throw error;

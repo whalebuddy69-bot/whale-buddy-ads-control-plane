@@ -7,6 +7,7 @@ import {
 } from './creator-policy.js';
 import { formatMoney } from './line.js';
 import { fromMinor } from './money.js';
+import { creatorLineFailure } from './creator-line-health.js';
 
 // LINE keeps retry keys for 24 hours. Keep a margin for clocks and delivery.
 export const CREATOR_AUTO_LINE_RETRY_WINDOW_MS = 23 * 60 * 60_000;
@@ -97,5 +98,5 @@ export function autoLineBackoffMs(attemptCount) {
 }
 
 export function retryableCreatorAutoLineError(error) {
-  return error?.code === 'LINE_TRANSPORT_ERROR' || (Number.isInteger(error?.status) && error.status >= 500 && error.status <= 599);
+  return creatorLineFailure(error).retryable;
 }
