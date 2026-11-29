@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import {
-  ASHOPBYTHETA_CREATOR_POLICY_CLIENT, BOOMKAN_CREATOR_POLICY_CLIENT, BUBPA_SHOP189_CREATOR_POLICY_CLIENT, CREATOR_POLICY_DEFAULTS,
+  ALLMARS77_CREATOR_POLICY_CLIENT, ASHOPBYTHETA_CREATOR_POLICY_CLIENT, BOOMKAN_CREATOR_POLICY_CLIENT, BUBPA_SHOP189_CREATOR_POLICY_CLIENT, CREATOR_POLICY_DEFAULTS,
   EXTRA_CREATOR_WEB_POLICY_CLIENTS, KOOLKOOL888_CREATOR_POLICY_CLIENT, LUCKYANDRICH59_CREATOR_POLICY_CLIENT, MYUSHOP4_CREATOR_POLICY_CLIENT,
   NNSHOP5719_CREATOR_POLICY_CLIENT, SRIHIW_CREATOR_POLICY_CLIENT,
 } from "./creator-policy.js";
@@ -20,7 +20,7 @@ const LINE_RESULT_PATH = /^\/internal\/automation\/([a-z0-9_]+)\/policy\/line-re
 const LINE_RESULT_SCOPES = new Map([["ppan", CLIENT_ID], [ASHOPBYTHETA_CREATOR_POLICY_CLIENT, ASHOPBYTHETA_CREATOR_POLICY_CLIENT],
   [MYUSHOP4_CREATOR_POLICY_CLIENT, MYUSHOP4_CREATOR_POLICY_CLIENT], [BUBPA_SHOP189_CREATOR_POLICY_CLIENT, BUBPA_SHOP189_CREATOR_POLICY_CLIENT],
   [KOOLKOOL888_CREATOR_POLICY_CLIENT, KOOLKOOL888_CREATOR_POLICY_CLIENT], [BOOMKAN_CREATOR_POLICY_CLIENT, BOOMKAN_CREATOR_POLICY_CLIENT],
-  [LUCKYANDRICH59_CREATOR_POLICY_CLIENT, LUCKYANDRICH59_CREATOR_POLICY_CLIENT]]);
+  [LUCKYANDRICH59_CREATOR_POLICY_CLIENT, LUCKYANDRICH59_CREATOR_POLICY_CLIENT], [ALLMARS77_CREATOR_POLICY_CLIENT, ALLMARS77_CREATOR_POLICY_CLIENT]]);
 const SRIHIW_LINE_OWNER_PATH = "/internal/automation/srihiw/policy/line-owner-binding";
 const BUBPA_RECOVERY_PATH = "/internal/automation/bubpa_shop189/policy/recover-unknown";
 const CAMPAIGN_ID = /^[1-9][0-9]{9,24}$/;
@@ -67,6 +67,7 @@ export function resolveCreatorWebPolicyOptions(env, { controlPlaneOnly, creatorR
     koolkool888LeaseEnabled: key !== null && env?.CREATOR_WEB_KOOLKOOL888_BUDGET_LEASE_ENABLED === "true",
     boomkanLeaseEnabled: key !== null && env?.CREATOR_WEB_BOOMKAN_BUDGET_LEASE_ENABLED === "true",
     luckyandrich59LeaseEnabled: key !== null && env?.CREATOR_WEB_LUCKYANDRICH59_BUDGET_LEASE_ENABLED === "true",
+    allmars77LeaseEnabled: key !== null && env?.CREATOR_WEB_ALLMARS77_BUDGET_LEASE_ENABLED === "true",
     bubpaShop189RecoveryEnabled: key !== null && env?.CREATOR_WEB_BUBPA_SHOP189_RECOVERY_ENABLED === "true",
     capWriteEnabled: key !== null && env?.CREATOR_WEB_POLICY_CAP_WRITE_ENABLED === "true" };
 }
@@ -131,7 +132,7 @@ function payloadOf(result, now, clientId = CLIENT_ID) {
 /** Only the Railway peer may read, edit the cap, or hold this policy. No path calls TikTok. */
 export function createCreatorWebPolicyHandler({ store, key, leaseEnabled = false, srihiwLeaseEnabled = false,
   nnshop5719LeaseEnabled = false, ashopbythetaLeaseEnabled = false, myushop4LeaseEnabled = false, bubpaShop189LeaseEnabled = false,
-  koolkool888LeaseEnabled = false, boomkanLeaseEnabled = false, luckyandrich59LeaseEnabled = false, bubpaShop189RecoveryEnabled = false,
+  koolkool888LeaseEnabled = false, boomkanLeaseEnabled = false, luckyandrich59LeaseEnabled = false, allmars77LeaseEnabled = false, bubpaShop189RecoveryEnabled = false,
   capWriteEnabled = false, resolveAutoLineRecipient = () => null, resolvePpanOwnerDigest = () => null,
   readLineHealth = async () => null, clock = () => new Date() } = {}) {
   const expected = validKey(key) ? digest(key) : null;
@@ -139,7 +140,7 @@ export function createCreatorWebPolicyHandler({ store, key, leaseEnabled = false
     [NNSHOP5719_CREATOR_POLICY_CLIENT, nnshop5719LeaseEnabled], [ASHOPBYTHETA_CREATOR_POLICY_CLIENT, ashopbythetaLeaseEnabled],
     [MYUSHOP4_CREATOR_POLICY_CLIENT, myushop4LeaseEnabled], [BUBPA_SHOP189_CREATOR_POLICY_CLIENT, bubpaShop189LeaseEnabled],
     [KOOLKOOL888_CREATOR_POLICY_CLIENT, koolkool888LeaseEnabled], [BOOMKAN_CREATOR_POLICY_CLIENT, boomkanLeaseEnabled],
-    [LUCKYANDRICH59_CREATOR_POLICY_CLIENT, luckyandrich59LeaseEnabled]]);
+    [LUCKYANDRICH59_CREATOR_POLICY_CLIENT, luckyandrich59LeaseEnabled], [ALLMARS77_CREATOR_POLICY_CLIENT, allmars77LeaseEnabled]]);
   function autoRecipient(clientId) {
     try {
       const result = resolveAutoLineRecipient(clientId);

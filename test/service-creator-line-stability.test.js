@@ -24,7 +24,7 @@ function harness(t) {
     creatorWebSrihiwLineSharedOwnerSha256: HASH, creatorWebNnshop5719LineSharedOwnerSha256: HASH,
     creatorWebAshopbythetaLineUseSrihiwOwner: true, creatorWebMyushop4LineUseSrihiwOwner: true,
     creatorWebBubpaShop189LineUseSrihiwOwner: true, creatorWebKoolkool888LineUseSrihiwOwner: true,
-    creatorWebBoomkanLineUseSrihiwOwner: true, creatorWebLuckyandrich59LineUseSrihiwOwner: true,
+    creatorWebBoomkanLineUseSrihiwOwner: true, creatorWebLuckyandrich59LineUseSrihiwOwner: true, creatorWebAllmars77LineUseSrihiwOwner: true,
     logger: { info() {}, warn() {} }, line: {
       async readQuota() { return { ...quota, checkedAt: now().toISOString() }; },
       async push(to, msg, key, options) { calls.push({ to, msg, key, options }); if (failure) throw failure; },
@@ -57,7 +57,7 @@ test('monthly shortage holds the immutable pending item until capacity is verifi
   assert.equal(read(current).retry_key, original.retry_key); assert.equal(read(current).recipient_user_id, original.recipient_user_id);
   assert.deepEqual(read(old), historical);
   const health = await h.service.creatorLineHealth();
-  assert.equal(health.clients.length, 9); assert.equal(health.worker.inProgress, false); assert.equal(health.worker.lastErrorCode, null);
+  assert.equal(health.clients.length, 10); assert.equal(health.worker.inProgress, false); assert.equal(health.worker.lastErrorCode, null);
   assert.equal(health.clients.find(row => row.clientId === PPAN).lastErrorCode, null);
   assert.equal(health.deliveries.unconfirmed, 1); assert.equal(health.deliveries.lastAcceptedAt, h.now().toISOString());
   assert.equal(JSON.stringify(health).includes(OWNER), false); assert.equal(JSON.stringify(health).includes(original.retry_key), false);
@@ -73,14 +73,14 @@ test('rate limiting is deferred while auth failure remains terminal and diagnost
   assert.equal((await h.service.creatorLineHealth()).clients.find(row => row.clientId === PPAN).lastErrorCode, 'LINE_AUTH_ERROR');
 });
 
-test('all nine recipients are served fairly with at most two bounded attempts per cycle', async t => {
+test('all ten recipients are served fairly with at most two bounded attempts per cycle', async t => {
   const h = harness(t);
   for (const clientId of CREATOR_WEB_POLICY_CLIENTS) h.auto(clientId);
   for (let i = 0; i < 5; i++) {
     const before = h.calls.length; await h.service.processCreatorWebLineUpdates(); assert.ok(h.calls.length - before <= 2);
   }
-  assert.equal(h.calls.length, 9);
-  assert.equal(new Set(h.calls.map(row => row.key)).size, 9);
+  assert.equal(h.calls.length, 10);
+  assert.equal(new Set(h.calls.map(row => row.key)).size, 10);
   for (const call of h.calls) { assert.equal(call.options.maxAttempts, 1); assert.ok(call.options.timeoutMs <= 4500); }
   assert.equal((await h.service.creatorLineHealth()).deliveries.pending, 0);
 });

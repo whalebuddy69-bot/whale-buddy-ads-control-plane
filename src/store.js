@@ -11,6 +11,8 @@ import {
   succeedBudgetRequest as succeedDomainRequest,
 } from './domain.js';
 import {
+  ALLMARS77_CREATOR_POLICY_CLIENT,
+  ALLMARS77_INITIAL_CAP_MINOR,
   assertCreatorCapMinor,
   assertCreatorPolicyClient,
   assertCreatorWebPolicyClient,
@@ -4812,6 +4814,19 @@ export class SqliteStore {
       });
     });
     return this.getCreatorPolicy({ clientId });
+  }
+
+  ensureAllmars77CreatorWebPolicy({ now = new Date() } = {}) {
+    const clientId = ALLMARS77_CREATOR_POLICY_CLIENT, at = requiredIsoTime(now, 'now');
+    this.#transaction(() => {
+      const inserted = this.db.prepare(`INSERT INTO creator_auto_policies
+        (client_id,revision,campaign_cap_minor,client_day_cap_minor,threshold_bps,increase_bps,timezone,mode,execution_enabled,created_at,updated_at)
+        VALUES (?,1,?,?,8000,2000,'Asia/Bangkok','AUTO_PENDING_TEST',0,?,?) ON CONFLICT(client_id) DO NOTHING`)
+        .run(clientId, ALLMARS77_INITIAL_CAP_MINOR, ALLMARS77_INITIAL_CAP_MINOR, at, at);
+      if (inserted.changes === 1) this.#insertAudit({ eventType: 'CREATOR_POLICY_INITIALIZED', actorType: 'SYSTEM', occurredAt: at,
+        details: { clientId, capMinor: ALLMARS77_INITIAL_CAP_MINOR, executionEnabled: false, source: 'USER_CONFIRMED_INITIAL_CAP' } });
+    });
+    return this.getCreatorWebPolicyState({ clientId });
   }
 
   #getHeldCreatorWebLease(clientId) {

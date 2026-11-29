@@ -623,7 +623,10 @@ export async function startFromEnvironment() {
   }
   const line = new LineClient({ accessToken: process.env.LINE_CHANNEL_ACCESS_TOKEN });
   const creatorRead = creatorReadFromEnvironment(process.env);
-  if (creatorRead) store.ensureCreatorPolicy({ clientId: "punpan_020", now: new Date() });
+  if (creatorRead) {
+    store.ensureCreatorPolicy({ clientId: "punpan_020", now: new Date() });
+    store.ensureAllmars77CreatorWebPolicy({ now: new Date() });
+  }
   const tiktok = runtime.adapters.tiktok.enabled
     ? new TikTokClient({
         accessToken: process.env.TIKTOK_ACCESS_TOKEN,
@@ -648,12 +651,14 @@ export async function startFromEnvironment() {
     creatorWebKoolkool888LineSharedOwnerSha256: process.env.CREATOR_WEB_KOOLKOOL888_LINE_SHARED_OWNER_SHA256,
     creatorWebBoomkanLineSharedOwnerSha256: process.env.CREATOR_WEB_BOOMKAN_LINE_SHARED_OWNER_SHA256,
     creatorWebLuckyandrich59LineSharedOwnerSha256: process.env.CREATOR_WEB_LUCKYANDRICH59_LINE_SHARED_OWNER_SHA256,
+    creatorWebAllmars77LineSharedOwnerSha256: process.env.CREATOR_WEB_ALLMARS77_LINE_SHARED_OWNER_SHA256,
     creatorWebAshopbythetaLineUseSrihiwOwner: process.env.CREATOR_WEB_ASHOPBYTHETA_LINE_USE_SRIHIW_OWNER === "true",
     creatorWebMyushop4LineUseSrihiwOwner: process.env.CREATOR_WEB_MYUSHOP4_LINE_USE_SRIHIW_OWNER === "true",
     creatorWebBubpaShop189LineUseSrihiwOwner: process.env.CREATOR_WEB_BUBPA_SHOP189_LINE_USE_SRIHIW_OWNER === "true",
     creatorWebKoolkool888LineUseSrihiwOwner: process.env.CREATOR_WEB_KOOLKOOL888_LINE_USE_SRIHIW_OWNER === "true",
     creatorWebBoomkanLineUseSrihiwOwner: process.env.CREATOR_WEB_BOOMKAN_LINE_USE_SRIHIW_OWNER === "true",
     creatorWebLuckyandrich59LineUseSrihiwOwner: process.env.CREATOR_WEB_LUCKYANDRICH59_LINE_USE_SRIHIW_OWNER === "true",
+    creatorWebAllmars77LineUseSrihiwOwner: process.env.CREATOR_WEB_ALLMARS77_LINE_USE_SRIHIW_OWNER === "true",
     creatorLineCapWriteDisabled: process.env.CREATOR_LINE_CAP_WRITE_DISABLED === "true",
     creatorLineWebsiteOnly: process.env.CREATOR_LINE_WEBSITE_ONLY === "true"
   });

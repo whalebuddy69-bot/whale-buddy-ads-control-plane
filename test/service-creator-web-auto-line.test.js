@@ -20,18 +20,20 @@ const BUBPA = 'bubpa_shop189';
 const KOOL = 'koolkool888';
 const BOOM = 'boomkan';
 const LUCKY = 'luckyandrich59';
+const ALLMARS = 'allmars77';
 const OWNER = `U${'a'.repeat(32)}`;
 const REPLACEMENT = `U${'b'.repeat(32)}`;
 const HASH = createHash('sha256').update(OWNER).digest('hex');
 const at = (ms) => new Date(NOW.getTime() + ms);
 
 test('Automation labels use verified TikTok handles, never arbitrary input', () => {
-  assert.deepEqual([PPAN, SRIHIW, NNSHOP, ASHOP, MYU, BUBPA, KOOL, BOOM, LUCKY].map(creatorAutomationLineLabel),
-    ['@punpanshop888', '@srihiw', '@nnshop5719', '@ashopbytheta', '@myushop4', '@bubpa_shop189', '@koolkool888', '@boomkan', '@luckyandrich59']);
+  assert.deepEqual([PPAN, SRIHIW, NNSHOP, ASHOP, MYU, BUBPA, KOOL, BOOM, LUCKY, ALLMARS].map(creatorAutomationLineLabel),
+    ['@punpanshop888', '@srihiw', '@nnshop5719', '@ashopbytheta', '@myushop4', '@bubpa_shop189', '@koolkool888', '@boomkan', '@luckyandrich59', '@allmars77']);
   assert.throws(() => creatorAutomationLineLabel('a_new_unverified_creator'));
   assert.equal(parseCreatorPolicyText('ตั้งเพดาน koolkool888 5000'), null);
   assert.equal(parseCreatorPolicyText('ตั้งเพดาน boomkan 5000'), null);
   assert.equal(parseCreatorPolicyText('ตั้งเพดาน luckyandrich59 5000'), null);
+  assert.equal(parseCreatorPolicyText('ตั้งเพดาน allmars77 5000'), null);
 });
 
 function pair(store, owner, now = NOW) {
@@ -55,8 +57,9 @@ function reserve(store, clientId, outcome = 'APPLIED_VERIFIED') {
 }
 
 function serviceWith(store, { ownerHash = null, nnOwnerHash = null, asOwnerHash = null, myuOwnerHash = null, bubpaOwnerHash = null,
-  koolOwnerHash = null, boomOwnerHash = null, luckyOwnerHash = null, asUseSrihiw = false, myuUseSrihiw = false, bubpaUseSrihiw = false,
-  koolUseSrihiw = false, boomUseSrihiw = false, luckyUseSrihiw = false, fail = null } = {}) {
+  koolOwnerHash = null, boomOwnerHash = null, luckyOwnerHash = null, allmarsOwnerHash = null,
+  asUseSrihiw = false, myuUseSrihiw = false, bubpaUseSrihiw = false,
+  koolUseSrihiw = false, boomUseSrihiw = false, luckyUseSrihiw = false, allmarsUseSrihiw = false, fail = null } = {}) {
   const attempts = [];
   let now = NOW;
   let error = fail;
@@ -69,6 +72,7 @@ function serviceWith(store, { ownerHash = null, nnOwnerHash = null, asOwnerHash 
     creatorWebKoolkool888LineSharedOwnerSha256: koolOwnerHash, creatorWebKoolkool888LineUseSrihiwOwner: koolUseSrihiw,
     creatorWebBoomkanLineSharedOwnerSha256: boomOwnerHash, creatorWebBoomkanLineUseSrihiwOwner: boomUseSrihiw,
     creatorWebLuckyandrich59LineSharedOwnerSha256: luckyOwnerHash, creatorWebLuckyandrich59LineUseSrihiwOwner: luckyUseSrihiw,
+    creatorWebAllmars77LineSharedOwnerSha256: allmarsOwnerHash, creatorWebAllmars77LineUseSrihiwOwner: allmarsUseSrihiw,
     creatorWebAshopbythetaLineUseSrihiwOwner: asUseSrihiw,
     creatorWebMyushop4LineUseSrihiwOwner: myuUseSrihiw, creatorWebBubpaShop189LineUseSrihiwOwner: bubpaUseSrihiw,
     now: () => now, logger: { info() {} }, line: { async push(to, msg, key) {
@@ -369,6 +373,47 @@ test('luckyandrich59 private LINE consent is independent, exact and never inheri
   pair(store, REPLACEMENT, at(1000));
   allowed.advance(1000);
   assert.equal(allowed.service.creatorWebAutoLineRecipient(LUCKY), null);
+  assert.deepEqual(await allowed.service.processCreatorWebLineUpdates(), []);
+  assert.equal(allowed.attempts.length, 2);
+});
+
+test('allmars77 needs its own explicit private LINE consent and never inherits another scope or rotated owner', async t => {
+  const store = new SqliteStore(); t.after(() => store.close()); setupStore(store);
+  store.ensureAllmars77CreatorWebPolicy({ now: NOW });
+  const enqueueAuto = () => {
+    const operationId = randomUUID();
+    store.acquireCreatorWebPolicyLease({ clientId: ALLMARS, revision: 1, operationId, now: NOW, lineRecipientUserId: OWNER,
+      autoBudget: { previousBudgetMinor: 100_000, targetBudgetMinor: 120_000, rounding: 'ceil-baht' } });
+    store.finishCreatorWebPolicyLease({ clientId: ALLMARS, operationId, outcome: 'APPLIED_VERIFIED', now: NOW });
+    return operationId;
+  };
+  const op = enqueueAuto();
+  store.enqueueCreatorCheckFailureAlert({ clientId: ALLMARS, recipientUserId: OWNER, now: NOW,
+    alert: { incidentId: randomUUID(), advertiserName: 'Allmars77 LIVE', tiktokUsername: ALLMARS, failedChecks: 10 } });
+  const wrongHash = createHash('sha256').update(REPLACEMENT).digest('hex');
+  for (const flags of [{ ownerHash: HASH, luckyUseSrihiw: true }, { ownerHash: HASH, allmarsUseSrihiw: 'true' }, { allmarsUseSrihiw: true },
+    { ownerHash: wrongHash, allmarsUseSrihiw: true, allmarsOwnerHash: HASH },
+    { ownerHash: HASH, allmarsUseSrihiw: true, allmarsOwnerHash: wrongHash },
+    { ownerHash: HASH, allmarsUseSrihiw: true, allmarsOwnerHash: '' }]) {
+    const denied = serviceWith(store, flags);
+    assert.equal(denied.service.creatorWebAutoLineRecipient(ALLMARS), null);
+    assert.deepEqual(await denied.service.processCreatorWebLineUpdates(), []);
+    assert.equal(denied.attempts.length, 0);
+  }
+  assert.equal(serviceWith(store, { allmarsOwnerHash: HASH }).service.creatorWebAutoLineRecipient(ALLMARS), OWNER);
+  const allowed = serviceWith(store, { ownerHash: HASH, allmarsUseSrihiw: true });
+  assert.deepEqual((await allowed.service.processCreatorWebLineUpdates()).map(event => [event.clientId, event.type, event.status]),
+    [[ALLMARS, 'AUTO_BUDGET_RESULT', 'LINE_ACCEPTED'], [ALLMARS, 'AUTO_CHECK_FAILURES', 'LINE_ACCEPTED']]);
+  assert.match(allowed.attempts[0].msg.text, /^✅ @allmars77 — /);
+  assert.match(allowed.attempts[1].msg.text, /TikTok: @allmars77\n/);
+  assert.equal(allowed.attempts[0].to, OWNER);
+  assert.equal(store.getCreatorAutoLineResult({ clientId: ALLMARS, operationId: op }), 'ACCEPTED');
+  assert.equal(store.getCreatorAutoLineResult({ clientId: LUCKY, operationId: op }), 'UNKNOWN');
+  assert.equal((await allowed.service.creatorLineHealth()).clients.length, 10);
+  enqueueAuto();
+  store.revokeLineApprover({ clientId: PPAN, lineUserId: OWNER, revokedAt: at(1000) }); pair(store, REPLACEMENT, at(1000));
+  allowed.advance(1000);
+  assert.equal(allowed.service.creatorWebAutoLineRecipient(ALLMARS), null);
   assert.deepEqual(await allowed.service.processCreatorWebLineUpdates(), []);
   assert.equal(allowed.attempts.length, 2);
 });

@@ -19,6 +19,7 @@ const BUBPA_ROOT = "/internal/automation/bubpa_shop189/policy";
 const KOOL_ROOT = "/internal/automation/koolkool888/policy";
 const BOOM_ROOT = "/internal/automation/boomkan/policy";
 const LUCKY_ROOT = "/internal/automation/luckyandrich59/policy";
+const ALLMARS_ROOT = "/internal/automation/allmars77/policy";
 const CLIENT = "punpan_020";
 const OWNER = "U-fixture-ppan-owner";
 const LATER = (ms, at = NOW) => new Date(at.getTime() + ms);
@@ -39,11 +40,12 @@ function policyStore(t) {
 
 async function localHttp(t, { leaseEnabled = true, srihiwLeaseEnabled = false,
   nnshop5719LeaseEnabled = false, ashopbythetaLeaseEnabled = false, myushop4LeaseEnabled = false, bubpaShop189LeaseEnabled = false,
-  koolkool888LeaseEnabled = false, boomkanLeaseEnabled = false, luckyandrich59LeaseEnabled = false, capWriteEnabled = false, key = KEY, store = policyStore(t), service = {} } = {}) {
+  koolkool888LeaseEnabled = false, boomkanLeaseEnabled = false, luckyandrich59LeaseEnabled = false, allmars77LeaseEnabled = false,
+  capWriteEnabled = false, key = KEY, store = policyStore(t), service = {} } = {}) {
   let clock = NOW;
   const server = createHttpServer({ service, store, clock: () => clock,
     creatorWebPolicyOptions: { key, leaseEnabled, srihiwLeaseEnabled, nnshop5719LeaseEnabled, ashopbythetaLeaseEnabled,
-      myushop4LeaseEnabled, bubpaShop189LeaseEnabled, koolkool888LeaseEnabled, boomkanLeaseEnabled, luckyandrich59LeaseEnabled, capWriteEnabled } });
+      myushop4LeaseEnabled, bubpaShop189LeaseEnabled, koolkool888LeaseEnabled, boomkanLeaseEnabled, luckyandrich59LeaseEnabled, allmars77LeaseEnabled, capWriteEnabled } });
   await new Promise((resolve, reject) => server.listen(0, "127.0.0.1", resolve).once("error", reject));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const url = `http://127.0.0.1:${server.address().port}`;
@@ -64,7 +66,7 @@ test("policy bridge is opt-in and never reuses credentials or enables leases on 
   const env = { CREATOR_WEB_POLICY_BRIDGE_KEY: KEY, CREATOR_WEB_POLICY_LEASE_ENABLED: "true" };
   const newScopesDisabled = { nnshop5719LeaseEnabled: false, ashopbythetaLeaseEnabled: false, myushop4LeaseEnabled: false,
     bubpaShop189LeaseEnabled: false, koolkool888LeaseEnabled: false, boomkanLeaseEnabled: false,
-    luckyandrich59LeaseEnabled: false, bubpaShop189RecoveryEnabled: false };
+    luckyandrich59LeaseEnabled: false, allmars77LeaseEnabled: false, bubpaShop189RecoveryEnabled: false };
   assert.deepEqual(resolveCreatorWebPolicyOptions(env, ACTIVE), { key: KEY, leaseEnabled: true, srihiwLeaseEnabled: false, ...newScopesDisabled, capWriteEnabled: false });
   assert.deepEqual(resolveCreatorWebPolicyOptions({ ...env, CREATOR_WEB_POLICY_CAP_WRITE_ENABLED: "true" }, ACTIVE),
     { key: KEY, leaseEnabled: true, srihiwLeaseEnabled: false, ...newScopesDisabled, capWriteEnabled: true });
@@ -75,7 +77,7 @@ test("policy bridge is opt-in and never reuses credentials or enables leases on 
     CREATOR_WEB_NNSHOP5719_BUDGET_LEASE_ENABLED: "true", CREATOR_WEB_ASHOPBYTHETA_BUDGET_LEASE_ENABLED: "True" }, ACTIVE),
     { key: KEY, leaseEnabled: false, srihiwLeaseEnabled: false, ...newScopesDisabled, nnshop5719LeaseEnabled: true, capWriteEnabled: false });
   for (const [key, flag] of [["MYUSHOP4", "myushop4LeaseEnabled"], ["BUBPA_SHOP189", "bubpaShop189LeaseEnabled"], ["KOOLKOOL888", "koolkool888LeaseEnabled"],
-    ["BOOMKAN", "boomkanLeaseEnabled"], ["LUCKYANDRICH59", "luckyandrich59LeaseEnabled"]]) {
+    ["BOOMKAN", "boomkanLeaseEnabled"], ["LUCKYANDRICH59", "luckyandrich59LeaseEnabled"], ["ALLMARS77", "allmars77LeaseEnabled"]]) {
     assert.deepEqual(resolveCreatorWebPolicyOptions({ CREATOR_WEB_POLICY_BRIDGE_KEY: KEY, [`CREATOR_WEB_${key}_BUDGET_LEASE_ENABLED`]: "true" }, ACTIVE),
       { key: KEY, leaseEnabled: false, srihiwLeaseEnabled: false, ...newScopesDisabled, [flag]: true, capWriteEnabled: false });
   }
@@ -457,10 +459,10 @@ test("ceil-baht Auto rounds the exact 20% result up once, enforces the cap, and 
   const h = await localHttp(t, { service: { creatorWebAutoLineRecipient: () => recipient }, capWriteEnabled: true,
     srihiwLeaseEnabled: true, nnshop5719LeaseEnabled: true, ashopbythetaLeaseEnabled: true,
     myushop4LeaseEnabled: true, bubpaShop189LeaseEnabled: true, koolkool888LeaseEnabled: true, boomkanLeaseEnabled: true,
-    luckyandrich59LeaseEnabled: true });
+    luckyandrich59LeaseEnabled: true, allmars77LeaseEnabled: true });
   pair(h.store, recipient);
   const proof = { previousBudgetMinor: 40_001, targetBudgetMinor: 48_100, rounding: "ceil-baht" };
-  for (const root of [ROOT, SRIHIW_ROOT, NNSHOP_ROOT, ASHOP_ROOT, MYU_ROOT, BUBPA_ROOT, KOOL_ROOT, BOOM_ROOT, LUCKY_ROOT]) {
+  for (const root of [ROOT, SRIHIW_ROOT, NNSHOP_ROOT, ASHOP_ROOT, MYU_ROOT, BUBPA_ROOT, KOOL_ROOT, BOOM_ROOT, LUCKY_ROOT, ALLMARS_ROOT]) {
     const revision = root === ROOT ? 1 : 0, op = randomUUID();
     assert.equal((await h.get(`${root}/cap`, post({ revision, capMinor: 48_099, actorUserId: 42 }))).status, 200);
     const lease = (autoBudget, currentRevision = revision + 2) => h.get(`${root}/lease`, post({ operationId: op, revision: currentRevision, autoBudget }));
