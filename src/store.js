@@ -19,6 +19,7 @@ import {
   BUBPA_SHOP189_CREATOR_POLICY_CLIENT,
   CREATOR_CAP_TTL_MS,
   CREATOR_POLICY_DEFAULTS,
+  MYUSHOP4_CREATOR_POLICY_CLIENT,
   creatorCapChangeNonce,
 } from './creator-policy.js';
 import {
@@ -47,6 +48,17 @@ const CREATOR_WEB_HELD_INDEX_V1 = `CREATE UNIQUE INDEX ${CREATOR_WEB_HELD_INDEX}
   ON creator_web_policy_leases(client_id) WHERE outcome IS NULL OR outcome = 'OUTCOME_UNKNOWN'`;
 const CREATOR_WEB_HELD_INDEX_V2 = `CREATE UNIQUE INDEX ${CREATOR_WEB_HELD_INDEX}
   ON creator_web_policy_leases(client_id) WHERE (outcome IS NULL OR outcome = 'OUTCOME_UNKNOWN') AND quarantined_by_recovery_id IS NULL`;
+const MYUSHOP4_RECOVERY_TABLE = 'creator_web_myushop4_unknown_recoveries';
+const MYUSHOP4_RECOVERY_COLUMN = 'myushop4_quarantined_by_recovery_id';
+const MYUSHOP4_RECOVERY_OLD_OPERATION = '8841611d-cd8c-4169-9015-20585c32c027';
+const MYUSHOP4_RECOVERY_OLD_CAMPAIGN = '1882800587652257';
+const CREATOR_WEB_HELD_INDEX_V3 = `${CREATOR_WEB_HELD_INDEX_V2} AND ${MYUSHOP4_RECOVERY_COLUMN} IS NULL`;
+// Only code-owned identifiers. Myu's one approved historical operation is
+// isolated from Bubpa's live recovery history and cyclic foreign keys.
+const creatorUnknownRecoverySchema = clientId => clientId === MYUSHOP4_CREATOR_POLICY_CLIENT
+  ? { table: MYUSHOP4_RECOVERY_TABLE, annotation: MYUSHOP4_RECOVERY_COLUMN }
+  : { table: 'creator_web_unknown_recoveries', annotation: 'quarantined_by_recovery_id' };
+const creatorLeaseQuarantined = row => row?.quarantined_by_recovery_id != null || row?.[MYUSHOP4_RECOVERY_COLUMN] != null;
 const CREATOR_WEB_OPERATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const validCreatorWebOperationId = (value) => typeof value === 'string' && value.length === 36 && CREATOR_WEB_OPERATION_ID.test(value);
 const CREATOR_WEB_OUTCOMES = new Set(['NOT_SENT', 'PROVIDER_REJECTED', 'APPLIED_VERIFIED', 'OUTCOME_UNKNOWN']);
@@ -865,7 +877,7 @@ export class SqliteStore {
     this.#transaction(() => {
       const normalize = value => value.replace(/\bIF NOT EXISTS\s+/ig, '').replace(/\s+/g, ' ').trim();
       const index = this.db.prepare('SELECT tbl_name,sql FROM sqlite_schema WHERE type=? AND name=?').get('index', CREATOR_WEB_HELD_INDEX);
-      if (index && (index.tbl_name !== 'creator_web_policy_leases' || ![CREATOR_WEB_HELD_INDEX_V1, CREATOR_WEB_HELD_INDEX_V2]
+      if (index && (index.tbl_name !== 'creator_web_policy_leases' || ![CREATOR_WEB_HELD_INDEX_V1, CREATOR_WEB_HELD_INDEX_V2, CREATOR_WEB_HELD_INDEX_V3]
         .some(sql => normalize(sql) === normalize(index.sql)))) throw new Error('Unrecognized Creator policy lease fence schema');
       this.db.exec(`CREATE TABLE IF NOT EXISTS creator_web_unknown_recoveries (
         recovery_id TEXT PRIMARY KEY,
@@ -887,9 +899,6 @@ export class SqliteStore {
       if (!['quarantined_by_recovery_id', 'campaign_id'].every(name => columns.some(column => column.name === name && column.type === 'TEXT'
         && column.notnull === 0 && column.dflt_value === null)) || !references.some(key => key.from === 'quarantined_by_recovery_id'
           && key.table === 'creator_web_unknown_recoveries' && key.to === 'recovery_id')) throw new Error('Unrecognized Creator UNKNOWN annotation schema');
-      if (!index || normalize(index.sql) !== normalize(CREATOR_WEB_HELD_INDEX_V2)) {
-        this.db.exec(`DROP INDEX IF EXISTS ${CREATOR_WEB_HELD_INDEX}; ${CREATOR_WEB_HELD_INDEX_V2};`);
-      }
       this.db.exec(`
         CREATE TRIGGER IF NOT EXISTS creator_web_recovery_valid_insert BEFORE INSERT ON creator_web_unknown_recoveries BEGIN
           SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM creator_web_policy_leases l JOIN creator_auto_policies p ON p.client_id=l.client_id
@@ -947,9 +956,98 @@ export class SqliteStore {
             ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1) THEN RAISE(ABORT,'Creator recovery campaign is restricted') END;
         END;
       `);
+      this.#migrateMyushop4UnknownRecovery(normalize);
+      if (!index || normalize(index.sql) !== normalize(CREATOR_WEB_HELD_INDEX_V3)) {
+        this.db.exec(`DROP INDEX IF EXISTS ${CREATOR_WEB_HELD_INDEX}; ${CREATOR_WEB_HELD_INDEX_V3};`);
+      }
       if (this.db.prepare('PRAGMA foreign_key_check(creator_web_unknown_recoveries)').get() ||
+        this.db.prepare(`PRAGMA foreign_key_check(${MYUSHOP4_RECOVERY_TABLE})`).get() ||
         this.db.prepare('PRAGMA foreign_key_check(creator_web_policy_leases)').get()) throw new Error('Creator UNKNOWN recovery foreign key proof failed');
     });
+  }
+
+  #migrateMyushop4UnknownRecovery(normalize) {
+    const table = MYUSHOP4_RECOVERY_TABLE, annotation = MYUSHOP4_RECOVERY_COLUMN;
+    const schema = `CREATE TABLE IF NOT EXISTS ${table} (
+      recovery_id TEXT PRIMARY KEY,
+      client_id TEXT NOT NULL CHECK(client_id='${MYUSHOP4_CREATOR_POLICY_CLIENT}'),
+      old_operation_id TEXT NOT NULL UNIQUE CHECK(old_operation_id='${MYUSHOP4_RECOVERY_OLD_OPERATION}'),
+      old_campaign_id TEXT NOT NULL CHECK(old_campaign_id='${MYUSHOP4_RECOVERY_OLD_CAMPAIGN}'),
+      new_campaign_id TEXT NOT NULL CHECK(new_campaign_id<>old_campaign_id AND length(new_campaign_id) BETWEEN 10 AND 25
+        AND new_campaign_id GLOB '[1-9]*' AND new_campaign_id NOT GLOB '*[^0-9]*'),
+      policy_revision INTEGER NOT NULL CHECK(policy_revision>0),
+      operator_user_id INTEGER NOT NULL CHECK(operator_user_id>0),
+      acknowledged_unknown INTEGER NOT NULL CHECK(acknowledged_unknown=1),
+      created_at TEXT NOT NULL,
+      FOREIGN KEY(old_operation_id) REFERENCES creator_web_policy_leases(operation_id),
+      FOREIGN KEY(client_id) REFERENCES creator_auto_policies(client_id)
+    ) STRICT`;
+    const existing = this.db.prepare('SELECT type,sql FROM sqlite_schema WHERE name=?').get(table);
+    if (existing && (existing.type !== 'table' || typeof existing.sql !== 'string' ||
+      normalize(schema) !== normalize(existing.sql))) throw new Error('Unrecognized Myushop4 recovery schema');
+    this.db.exec(schema);
+    this.#ensureColumn('creator_web_policy_leases', annotation, `TEXT REFERENCES ${table}(recovery_id)`);
+    const column = this.db.prepare('PRAGMA table_info(creator_web_policy_leases)').all().find(row => row.name === annotation);
+    const references = this.db.prepare('PRAGMA foreign_key_list(creator_web_policy_leases)').all();
+    if (!column || column.type !== 'TEXT' || column.notnull !== 0 || column.dflt_value !== null ||
+      !references.some(key => key.from === annotation && key.table === table && key.to === 'recovery_id')) {
+      throw new Error('Unrecognized Myushop4 UNKNOWN annotation schema');
+    }
+    this.db.exec(`
+      CREATE TRIGGER IF NOT EXISTS creator_web_myu_recovery_valid_insert BEFORE INSERT ON ${table} BEGIN
+        SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM creator_web_policy_leases l
+          JOIN creator_auto_policies p ON p.client_id=l.client_id
+          JOIN creator_web_auto_line_deliveries d ON d.operation_id=l.operation_id AND d.client_id=l.client_id
+          WHERE l.operation_id=NEW.old_operation_id AND l.client_id=NEW.client_id AND l.outcome='OUTCOME_UNKNOWN'
+            AND l.quarantined_by_recovery_id IS NULL AND l.${annotation} IS NULL
+            AND (l.campaign_id IS NULL OR l.campaign_id=NEW.old_campaign_id)
+            AND l.policy_revision=NEW.policy_revision AND p.revision=NEW.policy_revision
+            AND NEW.created_at>=l.outcome_at AND NEW.created_at>=p.updated_at AND d.state='RESERVED')
+          THEN RAISE(ABORT,'Invalid Myushop4 UNKNOWN quarantine proof') END;
+      END;
+      CREATE TRIGGER IF NOT EXISTS creator_web_myu_recovery_immutable_update BEFORE UPDATE ON ${table} BEGIN
+        SELECT RAISE(ABORT,'Myushop4 UNKNOWN recovery audit is immutable');
+      END;
+      CREATE TRIGGER IF NOT EXISTS creator_web_myu_recovery_immutable_delete BEFORE DELETE ON ${table} BEGIN
+        SELECT RAISE(ABORT,'Myushop4 UNKNOWN recovery audit is immutable');
+      END;
+      CREATE TRIGGER IF NOT EXISTS creator_web_myu_quarantine_valid_annotation
+      BEFORE UPDATE OF ${annotation} ON creator_web_policy_leases WHEN NEW.${annotation} IS NOT NULL BEGIN
+        SELECT CASE WHEN OLD.${annotation} IS NOT NULL OR OLD.quarantined_by_recovery_id IS NOT NULL
+          OR NEW.quarantined_by_recovery_id IS NOT NULL OR OLD.outcome IS NOT 'OUTCOME_UNKNOWN'
+          OR NEW.outcome IS NOT OLD.outcome OR NEW.outcome_at IS NOT OLD.outcome_at
+          OR NOT EXISTS(SELECT 1 FROM ${table} r WHERE r.recovery_id=NEW.${annotation}
+            AND r.old_operation_id=OLD.operation_id AND r.client_id=OLD.client_id AND r.policy_revision=OLD.policy_revision)
+          THEN RAISE(ABORT,'Invalid Myushop4 UNKNOWN quarantine annotation') END;
+      END;
+      CREATE TRIGGER IF NOT EXISTS creator_web_myu_quarantine_no_insert BEFORE INSERT ON creator_web_policy_leases
+      WHEN NEW.${annotation} IS NOT NULL BEGIN
+        SELECT RAISE(ABORT,'Myushop4 UNKNOWN quarantine requires an existing lease');
+      END;
+      CREATE TRIGGER IF NOT EXISTS creator_web_myu_quarantine_lease_update BEFORE UPDATE ON creator_web_policy_leases
+      WHEN OLD.${annotation} IS NOT NULL BEGIN
+        SELECT RAISE(ABORT,'Quarantined Myushop4 lease is immutable');
+      END;
+      CREATE TRIGGER IF NOT EXISTS creator_web_myu_quarantine_lease_delete BEFORE DELETE ON creator_web_policy_leases
+      WHEN OLD.${annotation} IS NOT NULL BEGIN
+        SELECT RAISE(ABORT,'Quarantined Myushop4 lease is immutable');
+      END;
+      CREATE TRIGGER IF NOT EXISTS creator_web_myu_quarantine_outbox_update BEFORE UPDATE ON creator_web_auto_line_deliveries
+      WHEN EXISTS(SELECT 1 FROM creator_web_policy_leases l WHERE l.operation_id=OLD.operation_id AND l.${annotation} IS NOT NULL) BEGIN
+        SELECT RAISE(ABORT,'Quarantined Myushop4 Auto proof is immutable');
+      END;
+      CREATE TRIGGER IF NOT EXISTS creator_web_myu_quarantine_outbox_delete BEFORE DELETE ON creator_web_auto_line_deliveries
+      WHEN EXISTS(SELECT 1 FROM creator_web_policy_leases l WHERE l.operation_id=OLD.operation_id AND l.${annotation} IS NOT NULL) BEGIN
+        SELECT RAISE(ABORT,'Quarantined Myushop4 Auto proof is immutable');
+      END;
+      CREATE TRIGGER IF NOT EXISTS creator_web_myu_recovery_campaign_insert BEFORE INSERT ON creator_web_policy_leases
+      WHEN EXISTS(SELECT 1 FROM ${table} r JOIN creator_web_policy_leases l ON l.${annotation}=r.recovery_id
+        WHERE r.client_id=NEW.client_id) BEGIN
+        SELECT CASE WHEN NEW.campaign_id IS NOT (SELECT r.new_campaign_id FROM ${table} r
+          JOIN creator_web_policy_leases l ON l.${annotation}=r.recovery_id WHERE r.client_id=NEW.client_id)
+          THEN RAISE(ABORT,'Myushop4 recovery campaign is restricted') END;
+      END;
+    `);
   }
 
   #ensureColumn(table, column, declaration) {
@@ -4832,7 +4930,8 @@ export class SqliteStore {
   #getHeldCreatorWebLease(clientId) {
     return this.db.prepare(`
       SELECT operation_id FROM creator_web_policy_leases
-      WHERE client_id = ? AND quarantined_by_recovery_id IS NULL AND (outcome IS NULL OR outcome = 'OUTCOME_UNKNOWN')
+      WHERE client_id = ? AND quarantined_by_recovery_id IS NULL AND ${MYUSHOP4_RECOVERY_COLUMN} IS NULL
+        AND (outcome IS NULL OR outcome = 'OUTCOME_UNKNOWN')
     `).get(clientId);
   }
 
@@ -4841,13 +4940,15 @@ export class SqliteStore {
     const row = this.db.prepare(`
       SELECT p.*,
         (EXISTS(SELECT 1 FROM creator_web_policy_leases l
-          WHERE l.client_id = p.client_id AND l.quarantined_by_recovery_id IS NULL AND (l.outcome IS NULL OR l.outcome = 'OUTCOME_UNKNOWN'))
+          WHERE l.client_id = p.client_id AND l.quarantined_by_recovery_id IS NULL AND l.${MYUSHOP4_RECOVERY_COLUMN} IS NULL
+            AND (l.outcome IS NULL OR l.outcome = 'OUTCOME_UNKNOWN'))
          OR EXISTS(SELECT 1 FROM creator_budget_tests t WHERE t.client_id = p.client_id AND t.lock_held = 1)) AS policy_locked
       FROM creator_auto_policies p WHERE p.client_id = ?
     `).get(clientId);
     if (!row) return null;
-    const recovery = this.db.prepare(`SELECT r.recovery_id,r.new_campaign_id FROM creator_web_unknown_recoveries r
-      JOIN creator_web_policy_leases l ON l.quarantined_by_recovery_id=r.recovery_id WHERE r.client_id=?
+    const { table, annotation } = creatorUnknownRecoverySchema(clientId);
+    const recovery = this.db.prepare(`SELECT r.recovery_id,r.new_campaign_id FROM ${table} r
+      JOIN creator_web_policy_leases l ON l.${annotation}=r.recovery_id WHERE r.client_id=?
       ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1`).get(clientId);
     return { policy: this.#mapCreatorPolicy(row), locked: row.policy_locked === 1,
       ...(recovery ? { writeCampaignId: recovery.new_campaign_id, recoveryId: recovery.recovery_id } : {}) };
@@ -4855,24 +4956,29 @@ export class SqliteStore {
 
   recoverCreatorWebUnknownLease({ clientId, recoveryId, operatorUserId, oldOperationId, oldCampaignId, newCampaignId,
     revision, acknowledgedUnknown, now } = {}) {
-    if (clientId !== BUBPA_SHOP189_CREATOR_POLICY_CLIENT || !validCreatorWebOperationId(recoveryId) ||
+    const myu = clientId === MYUSHOP4_CREATOR_POLICY_CLIENT;
+    if ((!myu && clientId !== BUBPA_SHOP189_CREATOR_POLICY_CLIENT) || !validCreatorWebOperationId(recoveryId) ||
       !validCreatorWebOperationId(oldOperationId) || typeof oldCampaignId !== 'string' || typeof newCampaignId !== 'string' ||
       !CREATOR_WEB_CAMPAIGN_ID.test(oldCampaignId) || !CREATOR_WEB_CAMPAIGN_ID.test(newCampaignId) ||
       oldCampaignId === newCampaignId || acknowledgedUnknown !== true) throw new DomainError('INVALID_REQUEST', 'Invalid Creator UNKNOWN recovery proof');
+    if (myu && (oldOperationId !== MYUSHOP4_RECOVERY_OLD_OPERATION || oldCampaignId !== MYUSHOP4_RECOVERY_OLD_CAMPAIGN)) {
+      throw new DomainError('CREATOR_WEB_RECOVERY_CONFLICT', 'Unapproved Myushop4 historical operation');
+    }
+    const { table, annotation } = creatorUnknownRecoverySchema(clientId);
     positiveInteger(operatorUserId, 'operatorUserId');
     positiveInteger(revision, 'revision');
     const at = requiredIsoTime(now, 'now');
     return this.#transaction(() => {
-      const existing = this.db.prepare('SELECT * FROM creator_web_unknown_recoveries WHERE recovery_id=? OR old_operation_id=?')
+      const existing = this.db.prepare(`SELECT * FROM ${table} WHERE recovery_id=? OR old_operation_id=?`)
         .all(recoveryId, oldOperationId);
       const receipt = () => ({ clientId, recoveryId, oldOperationId, oldCampaignId, newCampaignId, status: 'QUARANTINED',
         historicalOutcome: 'OUTCOME_UNKNOWN', locked: this.getCreatorWebPolicyState({ clientId }).locked });
       if (existing.length) {
         const row = existing[0];
-        const lease = this.db.prepare('SELECT quarantined_by_recovery_id FROM creator_web_policy_leases WHERE operation_id=?').get(oldOperationId);
+        const lease = this.db.prepare(`SELECT ${annotation} AS recovery_id FROM creator_web_policy_leases WHERE operation_id=? AND client_id=?`).get(oldOperationId, clientId);
         if (existing.length !== 1 || row.recovery_id !== recoveryId || row.client_id !== clientId || row.old_operation_id !== oldOperationId ||
           row.old_campaign_id !== oldCampaignId || row.new_campaign_id !== newCampaignId || row.policy_revision !== revision ||
-          row.operator_user_id !== operatorUserId || row.acknowledged_unknown !== 1 || lease?.quarantined_by_recovery_id !== recoveryId) {
+          row.operator_user_id !== operatorUserId || row.acknowledged_unknown !== 1 || lease?.recovery_id !== recoveryId) {
           throw new DomainError('CREATOR_WEB_RECOVERY_CONFLICT', 'Creator UNKNOWN recovery cannot be overwritten');
         }
         return receipt();
@@ -4881,19 +4987,21 @@ export class SqliteStore {
       const lease = this.db.prepare('SELECT * FROM creator_web_policy_leases WHERE operation_id=? AND client_id=?').get(oldOperationId, clientId);
       const proof = this.db.prepare('SELECT state FROM creator_web_auto_line_deliveries WHERE operation_id=? AND client_id=?').get(oldOperationId, clientId);
       const held = this.#getHeldCreatorWebLease(clientId);
-      const priorRecovery = state?.recoveryId ? this.db.prepare('SELECT created_at FROM creator_web_unknown_recoveries WHERE recovery_id=?').get(state.recoveryId) : null;
+      const priorRecovery = state?.recoveryId ? this.db.prepare(`SELECT created_at FROM ${table} WHERE recovery_id=? AND client_id=?`).get(state.recoveryId, clientId) : null;
       if (!state || state.policy.revision !== revision || !lease || lease.policy_revision !== revision || lease.outcome !== 'OUTCOME_UNKNOWN' ||
-        lease.quarantined_by_recovery_id !== null || proof?.state !== 'RESERVED' || held?.operation_id !== oldOperationId ||
+        creatorLeaseQuarantined(lease) || proof?.state !== 'RESERVED' || held?.operation_id !== oldOperationId ||
+        (myu && (state.writeCampaignId || (lease.campaign_id !== null && lease.campaign_id !== oldCampaignId))) ||
         this.db.prepare('SELECT 1 FROM creator_budget_tests WHERE client_id=? AND lock_held=1').get(clientId) ||
         at < lease.outcome_at || at < state.policy.updatedAt ||
         (state.writeCampaignId && (state.writeCampaignId !== oldCampaignId || lease.campaign_id !== oldCampaignId || !priorRecovery || at < priorRecovery.created_at))) {
         throw new DomainError('CREATOR_WEB_RECOVERY_CONFLICT', 'Creator UNKNOWN recovery evidence is stale or unavailable');
       }
-      this.db.prepare(`INSERT INTO creator_web_unknown_recoveries
+      this.db.prepare(`INSERT INTO ${table}
         (recovery_id,client_id,old_operation_id,old_campaign_id,new_campaign_id,policy_revision,operator_user_id,acknowledged_unknown,created_at)
         VALUES (?,?,?,?,?,?,?,1,?)`).run(recoveryId, clientId, oldOperationId, oldCampaignId, newCampaignId, revision, operatorUserId, at);
-      const changed = this.db.prepare(`UPDATE creator_web_policy_leases SET quarantined_by_recovery_id=?
-        WHERE operation_id=? AND client_id=? AND policy_revision=? AND outcome='OUTCOME_UNKNOWN' AND quarantined_by_recovery_id IS NULL`)
+      const changed = this.db.prepare(`UPDATE creator_web_policy_leases SET ${annotation}=?
+        WHERE operation_id=? AND client_id=? AND policy_revision=? AND outcome='OUTCOME_UNKNOWN'
+          AND quarantined_by_recovery_id IS NULL AND ${MYUSHOP4_RECOVERY_COLUMN} IS NULL`)
         .run(recoveryId, oldOperationId, clientId, revision);
       if (changed.changes !== 1) throw new DomainError('CREATOR_WEB_RECOVERY_CONFLICT', 'Creator UNKNOWN recovery changed concurrently');
       this.#insertAudit({ eventType: 'CREATOR_WEB_UNKNOWN_QUARANTINED', actorType: 'WEB_USER', actorId: String(operatorUserId), occurredAt: at,
@@ -4966,13 +5074,14 @@ export class SqliteStore {
         throw new DomainError('CREATOR_WEB_ACQUIRE_CANCELLED', 'Creator acquisition was durably cancelled');
       }
       const existing = this.db.prepare('SELECT * FROM creator_web_policy_leases WHERE operation_id = ?').get(operationId);
-      if (existing?.quarantined_by_recovery_id) throw new DomainError('CREATOR_WEB_LEASE_QUARANTINED', 'Creator UNKNOWN operation was quarantined and cannot be retried');
+      if (creatorLeaseQuarantined(existing)) throw new DomainError('CREATOR_WEB_LEASE_QUARANTINED', 'Creator UNKNOWN operation was quarantined and cannot be retried');
       const state = this.getCreatorWebPolicyState({ clientId });
       if (state?.writeCampaignId ? campaignId !== state.writeCampaignId : campaignId !== undefined) {
         throw new DomainError('CREATOR_WEB_CAMPAIGN_RESTRICTED', 'Creator recovery only permits the explicitly verified replacement campaign');
       }
       const policy = state?.policy;
-      const recoveryAt = state?.recoveryId ? this.db.prepare('SELECT created_at FROM creator_web_unknown_recoveries WHERE recovery_id=?').get(state.recoveryId)?.created_at : null;
+      const { table } = creatorUnknownRecoverySchema(clientId);
+      const recoveryAt = state?.recoveryId ? this.db.prepare(`SELECT created_at FROM ${table} WHERE recovery_id=? AND client_id=?`).get(state.recoveryId, clientId)?.created_at : null;
       if (!policy || policy.revision !== revision || policy.mode !== CREATOR_POLICY_DEFAULTS.mode
         || policy.executionEnabled !== false || at < policy.updatedAt || (state.recoveryId && (!recoveryAt || at < recoveryAt))) {
         throw new DomainError('CREATOR_WEB_POLICY_CHANGED', 'Creator web policy changed or unavailable');
@@ -5035,7 +5144,7 @@ export class SqliteStore {
         SELECT * FROM creator_web_policy_leases WHERE operation_id = ? AND client_id = ?
       `).get(operationId, clientId);
       if (!existing) throw new DomainError('CREATOR_WEB_LEASE_NOT_FOUND', 'Creator web lease not found');
-      if (existing.quarantined_by_recovery_id) throw new DomainError('CREATOR_WEB_LEASE_QUARANTINED', 'Creator UNKNOWN operation was quarantined and remains unresolved');
+      if (creatorLeaseQuarantined(existing)) throw new DomainError('CREATOR_WEB_LEASE_QUARANTINED', 'Creator UNKNOWN operation was quarantined and remains unresolved');
       if (at < existing.acquired_at || (existing.outcome_at !== null && at < existing.outcome_at)) {
         throw new DomainError('CREATOR_WEB_LEASE_CONFLICT', 'Creator web lease outcome time is invalid');
       }
@@ -5096,7 +5205,7 @@ export class SqliteStore {
       }
       const lease = this.db.prepare('SELECT * FROM creator_web_policy_leases WHERE operation_id=?').get(operationId);
       if (!state || (state.writeCampaignId ? campaignId !== state.writeCampaignId : campaignId !== undefined) ||
-        (lease && (lease.client_id !== clientId || lease.policy_revision !== revision || lease.quarantined_by_recovery_id !== null ||
+        (lease && (lease.client_id !== clientId || lease.policy_revision !== revision || creatorLeaseQuarantined(lease) ||
           lease.campaign_id !== (campaignId ?? null) || ![null,'NOT_SENT'].includes(lease.outcome) || at < lease.acquired_at))) {
         throw new DomainError('CREATOR_WEB_CANCELLATION_CONFLICT', 'Creator no-send cancellation evidence conflicts');
       }

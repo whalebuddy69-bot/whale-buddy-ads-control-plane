@@ -23,6 +23,7 @@ const LINE_RESULT_SCOPES = new Map([["ppan", CLIENT_ID], [ASHOPBYTHETA_CREATOR_P
   [LUCKYANDRICH59_CREATOR_POLICY_CLIENT, LUCKYANDRICH59_CREATOR_POLICY_CLIENT], [ALLMARS77_CREATOR_POLICY_CLIENT, ALLMARS77_CREATOR_POLICY_CLIENT]]);
 const SRIHIW_LINE_OWNER_PATH = "/internal/automation/srihiw/policy/line-owner-binding";
 const BUBPA_RECOVERY_PATH = "/internal/automation/bubpa_shop189/policy/recover-unknown";
+const MYUSHOP4_RECOVERY_PATH = "/internal/automation/myushop4/policy/recover-unknown";
 const CAMPAIGN_ID = /^[1-9][0-9]{9,24}$/;
 const AUTO_LINE_RESULT_STATUSES = new Set(["PENDING", "ACCEPTED", "UNCONFIRMED", "UNKNOWN"]);
 const CHECK_FAILURE_STATES = new Set(["PENDING", "ACCEPTED", "UNCONFIRMED", "EXPIRED"]);
@@ -41,6 +42,7 @@ function scopeFor(pathname) {
   if (typeof pathname !== "string") return undefined;
   if (pathname === '/internal/automation/line-health') return { clientId: null, action: 'line-health' };
   if (pathname === BUBPA_RECOVERY_PATH) return { clientId: BUBPA_SHOP189_CREATOR_POLICY_CLIENT, action: "recover-unknown" };
+  if (pathname === MYUSHOP4_RECOVERY_PATH) return { clientId: MYUSHOP4_CREATOR_POLICY_CLIENT, action: "recover-unknown" };
   if (pathname === SRIHIW_LINE_OWNER_PATH) return { clientId: SRIHIW_CREATOR_POLICY_CLIENT, action: "line-owner-binding" };
   const result = LINE_RESULT_PATH.exec(pathname);
   if (result && OPERATION_ID.test(result[2])) {
@@ -69,6 +71,7 @@ export function resolveCreatorWebPolicyOptions(env, { controlPlaneOnly, creatorR
     luckyandrich59LeaseEnabled: key !== null && env?.CREATOR_WEB_LUCKYANDRICH59_BUDGET_LEASE_ENABLED === "true",
     allmars77LeaseEnabled: key !== null && env?.CREATOR_WEB_ALLMARS77_BUDGET_LEASE_ENABLED === "true",
     bubpaShop189RecoveryEnabled: key !== null && env?.CREATOR_WEB_BUBPA_SHOP189_RECOVERY_ENABLED === "true",
+    myushop4RecoveryEnabled: key !== null && env?.CREATOR_WEB_MYUSHOP4_RECOVERY_ENABLED === "true",
     capWriteEnabled: key !== null && env?.CREATOR_WEB_POLICY_CAP_WRITE_ENABLED === "true" };
 }
 
@@ -132,7 +135,8 @@ function payloadOf(result, now, clientId = CLIENT_ID) {
 /** Only the Railway peer may read, edit the cap, or hold this policy. No path calls TikTok. */
 export function createCreatorWebPolicyHandler({ store, key, leaseEnabled = false, srihiwLeaseEnabled = false,
   nnshop5719LeaseEnabled = false, ashopbythetaLeaseEnabled = false, myushop4LeaseEnabled = false, bubpaShop189LeaseEnabled = false,
-  koolkool888LeaseEnabled = false, boomkanLeaseEnabled = false, luckyandrich59LeaseEnabled = false, allmars77LeaseEnabled = false, bubpaShop189RecoveryEnabled = false,
+  koolkool888LeaseEnabled = false, boomkanLeaseEnabled = false, luckyandrich59LeaseEnabled = false, allmars77LeaseEnabled = false,
+  bubpaShop189RecoveryEnabled = false, myushop4RecoveryEnabled = false,
   capWriteEnabled = false, resolveAutoLineRecipient = () => null, resolvePpanOwnerDigest = () => null,
   readLineHealth = async () => null, clock = () => new Date() } = {}) {
   const expected = validKey(key) ? digest(key) : null;
@@ -164,7 +168,10 @@ export function createCreatorWebPolicyHandler({ store, key, leaseEnabled = false
     const method = ["read", "line-result", "line-owner-binding", "line-health"].includes(action) ? "GET" : "POST";
     if (request.method !== method) return fail(response, 405, "METHOD_NOT_ALLOWED", { allow: method });
     if (capPath && capWriteEnabled !== true) return fail(response, 503, "CAP_WRITE_DISABLED");
-    if (action === "recover-unknown" && bubpaShop189RecoveryEnabled !== true) return fail(response, 503, "RECOVERY_DISABLED");
+    if (action === "recover-unknown" &&
+      (clientId === MYUSHOP4_CREATOR_POLICY_CLIENT ? myushop4RecoveryEnabled : bubpaShop189RecoveryEnabled) !== true) {
+      return fail(response, 503, "RECOVERY_DISABLED");
+    }
     if (method === "POST" && !capPath && !checkFailurePath && action !== 'cancel-not-sent' && !scopeLeaseEnabled) {
       return fail(response, 503, "LEASE_DISABLED");
     }

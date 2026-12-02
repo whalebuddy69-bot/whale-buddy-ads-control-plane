@@ -115,6 +115,14 @@ test('LINE retry freezes text, recipient, and retry UUID across timeout, restart
   assert.equal(second.listAuditEvents({ eventType: 'CREATOR_WEB_AUTO_LINE_DELIVERY' }).length, 2);
 });
 
+function removeMyuRecoveryDeliveryReferencesFromFixture(store) {
+  // These guards are installed after the rounding migrations; they did not
+  // exist in either of the legacy LINE schemas synthesized below.
+  store.db.exec(`DROP TRIGGER creator_web_myu_recovery_valid_insert;
+    DROP TRIGGER creator_web_myu_quarantine_outbox_update;
+    DROP TRIGGER creator_web_myu_quarantine_outbox_delete;`);
+}
+
 test('existing auto delivery SQLite rows migrate to exact-satang without changing retry identity or content', t => {
   const dir = mkdtempSync(join(tmpdir(), 'auto-line-rounding-test-'));
   const dbPath = join(dir, 'test.sqlite');
@@ -126,6 +134,7 @@ test('existing auto delivery SQLite rows migrate to exact-satang without changin
   const original = store.db.prepare(select).get(operationId);
   // These guards postdate rounding and were absent from a pre-rounding file.
   store.db.exec('DROP TRIGGER creator_web_quarantine_outbox_update; DROP TRIGGER creator_web_quarantine_outbox_delete');
+  removeMyuRecoveryDeliveryReferencesFromFixture(store);
   store.db.exec('ALTER TABLE creator_web_auto_line_deliveries DROP COLUMN rounding');
   store.close();
   store = new SqliteStore(dbPath);
@@ -153,6 +162,7 @@ test('ceil-baht SQLite migration preserves active floor and exact delivery proof
     .replace(/rounding TEXT NOT NULL DEFAULT 'exact-satang'[\s\S]*?(?=,\s+retry_key)/,
       "rounding TEXT NOT NULL DEFAULT 'exact-satang'\n  CHECK(rounding = 'exact-satang' OR (rounding = 'floor-satang' AND client_id = 'punpan_020'))");
   assert.ok(!v1.includes('ceil-baht'));
+  removeMyuRecoveryDeliveryReferencesFromFixture(store);
   store.db.exec(`${v1}; INSERT INTO outbox_v1 SELECT * FROM ${table}; DROP TABLE ${table}; ALTER TABLE outbox_v1 RENAME TO ${table};`);
   store.close();
   store = new SqliteStore(filename);

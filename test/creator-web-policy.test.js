@@ -66,7 +66,7 @@ test("policy bridge is opt-in and never reuses credentials or enables leases on 
   const env = { CREATOR_WEB_POLICY_BRIDGE_KEY: KEY, CREATOR_WEB_POLICY_LEASE_ENABLED: "true" };
   const newScopesDisabled = { nnshop5719LeaseEnabled: false, ashopbythetaLeaseEnabled: false, myushop4LeaseEnabled: false,
     bubpaShop189LeaseEnabled: false, koolkool888LeaseEnabled: false, boomkanLeaseEnabled: false,
-    luckyandrich59LeaseEnabled: false, allmars77LeaseEnabled: false, bubpaShop189RecoveryEnabled: false };
+    luckyandrich59LeaseEnabled: false, allmars77LeaseEnabled: false, bubpaShop189RecoveryEnabled: false, myushop4RecoveryEnabled: false };
   assert.deepEqual(resolveCreatorWebPolicyOptions(env, ACTIVE), { key: KEY, leaseEnabled: true, srihiwLeaseEnabled: false, ...newScopesDisabled, capWriteEnabled: false });
   assert.deepEqual(resolveCreatorWebPolicyOptions({ ...env, CREATOR_WEB_POLICY_CAP_WRITE_ENABLED: "true" }, ACTIVE),
     { key: KEY, leaseEnabled: true, srihiwLeaseEnabled: false, ...newScopesDisabled, capWriteEnabled: true });
